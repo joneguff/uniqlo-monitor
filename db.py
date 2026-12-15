@@ -163,12 +163,11 @@ DEFAULT_SETTINGS = {
     "auto_pull_min": 30,
     "notify_enabled": 0,
     "notify_channel": "ntfy",     # ntfy / wecom / pushplus
-    # 通知分类开关（默认全开）：PRICE_DOWN/TARGET_HIT 价格类，IN/OUT/LOW 库存类，
-    # TRANSIT 在途，GONE 下架
+    # 通知分类开关（默认全开）：PRICE_DOWN/TARGET_HIT 价格类，IN/LOW 库存类，GONE 下架
     # 注意：不含 OUT（断货）。断货仍然记录到变更日志，但不推送 ——
     # 断货属于「买不到」的负面信息，且常与补货成对出现，推送价值低、噪音大。
     # 也不含 TRANSIT（在途）：实测官网「在途」只出现在已有现货的 SKU 上，
-    # 「快递=0 且有在途」的样本为 0 条，这个事件从来不会触发。
+    # 「快递=0 且有在途」的样本为 0 条，这个事件从来不会触发（整条链路已删）。
     "notify_kinds": ["PRICE_DOWN", "TARGET_HIT", "GONE", "IN", "LOW"],
     "ntfy_topic": "",
     "ntfy_server": "https://ntfy.sh",
