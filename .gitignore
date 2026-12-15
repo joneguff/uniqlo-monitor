@@ -23,3 +23,6 @@ ci_*.log
 # 系统
 .DS_Store
 Thumbs.db
+
+# GitHub Actions 配置（当前 token 无 workflow 权限，暂不提交）
+.github/workflows/
