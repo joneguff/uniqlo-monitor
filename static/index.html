@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>优衣库商城 · 商品库与价格监控</title>
+<link rel="stylesheet" href="/static/app.css?v=__V__">
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="brand" onclick="switchTab('shop')"><img class="logo" src="/static/img/uniqlo-logo.svg" alt="UNIQLO"></div>
+  <div class="spacer"></div>
+  <input type="text" id="searchInput" placeholder="搜索商品名 / 编号，如 卫衣、483722"
+         onkeydown="if(event.key==='Enter')doSearch()">
+  <button onclick="doSearch()">搜索</button>
+  <button class="link" onclick="clearSearch()">清除</button>
+  <button onclick="runSweep()" id="btnSweepTop" title="抓取官网商品库（分类/价格/新品）">更新商品库</button>
+</header>
+
+<div class="tabs">
+  <div class="tab on" data-tab="shop" onclick="switchTab('shop')">商城</div>
+  <div class="tab" data-tab="monitor" onclick="switchTab('monitor')">关注<span class="count-chip" id="badge-monitor"></span></div>
+  <div class="tab" data-tab="changes" onclick="switchTab('changes')">变价</div>
+  <div class="tab" data-tab="events" onclick="switchTab('events')">变更日志</div>
+  <div class="tab" data-tab="hidden" onclick="switchTab('hidden')">已隐藏<span class="count-chip" id="badge-hidden"></span></div>
+  <div class="tab" data-tab="settings" onclick="switchTab('settings')">设置</div>
+</div>
+
+<div id="msg"></div>
+
+<!-- 商城（瀑布流） -->
+<div id="tab-shop">
+  <div class="catbar" id="catbar"></div>
+  <div class="toolbar" id="toolbar"></div>
+  <div class="grid" id="grid"></div>
+  <div id="sentinel" style="height:1px"></div>
+  <div class="note">
+    数据来自优衣库中国区官网公开接口（与官网同源，无需登录）；价格与分类每 6 小时扫描一次，
+    关注商品按 30 分钟采集尺码库存。库存为「全国快递仓可售量」，与收货地区无关，平台数值封顶 20。
+  </div>
+</div>
+
+<!-- 关注（监控 + 尺码订阅） -->
+<div id="tab-monitor" style="display:none">
+  <div class="row" style="margin:14px 0 10px">
+    <input type="text" id="addCode" placeholder="按货号添加，如 486612" style="width:170px"
+           onkeydown="if(event.key==='Enter')addByCode()">
+    <button onclick="addByCode()">添加关注</button>
+    <button onclick="collectAll()">全部刷新</button>
+    <button onclick="loadMonitor()">重新加载</button>
+    <span class="note" style="margin:0">关注 = 价格+库存持续监控（30 分钟一次），降价/达标/补货按设置推送。</span>
+  </div>
+  <div id="products"></div>
+  <div id="watches"></div>
+</div>
+
+<!-- 变价 -->
+<div id="tab-changes" style="display:none">
+  <div class="toolbar" id="changesBar" style="margin-top:14px"></div>
+  <div id="changes"></div>
+</div>
+
+<!-- 变更日志 -->
+<div id="tab-events" style="display:none">
+  <div class="row" style="margin:14px 0 10px">
+    <button onclick="loadEvents();loadLogs()">刷新</button>
+    <span class="note" style="margin:0">关注商品的全部事件；「已推送」= 确实发到手机，「未推送」= 判定不发（鼠标悬停看原因）</span>
+  </div>
+  <div id="events"></div>
+  <div style="margin-top:22px;font-size:13px;color:var(--muted)">采集日志</div>
+  <div id="logs"></div>
+</div>
+
+<!-- 已隐藏（从商城移除的商品，可恢复） -->
+<div id="tab-hidden" style="display:none">
+  <div class="row" style="margin:14px 0 10px">
+    <button onclick="loadHidden()">刷新</button>
+    <span class="note" style="margin:0">这些商品已从商城移除，不会被扫描重新加回。点「恢复」可放回商城。</span>
+  </div>
+  <div id="hiddenList"></div>
+</div>
+
+<!-- 设置 -->
+<div id="tab-settings" style="display:none">
+  <div class="card setts" style="margin-top:14px">
+    <div class="row"><label>商品库扫描间隔</label>
+      <input type="text" id="s_sweep" placeholder="分钟"><span style="font-size:12.5px;color:var(--muted)">默认 360（6 小时）</span></div>
+    <div class="row"><label>库存采集间隔</label>
+      <input type="text" id="s_interval" placeholder="分钟"><span style="font-size:12.5px;color:var(--muted)">关注商品，建议 15~30</span></div>
+    <div class="row"><label>价格历史保留</label>
+      <input type="text" id="s_keep" placeholder="天"><span style="font-size:12.5px;color:var(--muted)">默认 90 天</span></div>
+    <div class="row"><label>下架判定天数</label>
+      <input type="text" id="s_hide" placeholder="天"><span style="font-size:12.5px;color:var(--muted)">超过 N 天未在官网分类列表出现 → 商城隐藏 + 暂停采集 + 提醒（重新上架自动恢复）</span></div>
+    <div class="row"><label>打开卡片自动拉尺码</label>
+      <input type="text" id="s_autopull" placeholder="分钟"><span style="font-size:12.5px;color:var(--muted)">本地库存数据超过该分钟数时，打开详情自动拉一次；0 = 关闭（仍可手动拉取）</span></div>
+    <div class="row"><label>通知类型</label>
+      <label class="chk"><input type="checkbox" id="s_kind_price"> 降价 / 达标</label>
+      <label class="chk"><input type="checkbox" id="s_kind_stock"> 补货 / 低库存</label>
+      <label class="chk"><input type="checkbox" id="s_kind_gone"> 下架</label>
+    </div>
+    <div class="row"><label>事件保留</label>
+      <input type="text" id="s_eventkeep" placeholder="天"><span style="font-size:12.5px;color:var(--muted)">变更日志保留天数（默认 90）</span></div>
+    <div class="row"><label>采集日志保留</label>
+      <input type="text" id="s_logkeep" placeholder="天"><span style="font-size:12.5px;color:var(--muted)">默认 30 天</span></div>
+    <div class="row"><label>低库存阈值</label>
+      <input type="text" id="s_threshold" placeholder="件"><span style="font-size:12.5px;color:var(--muted)">≤ 该值提醒</span></div>
+    <div class="row"><label>开启通知</label>
+      <select id="s_enabled"><option value="0">关闭</option><option value="1">开启</option></select></div>
+    <div class="row"><label>通知渠道</label>
+      <select id="s_channel">
+        <option value="pushplus">PushPlus</option>
+        <option value="ntfy">ntfy</option>
+        <option value="wecom">企业微信机器人</option>
+      </select></div>
+    <div class="row"><label>PushPlus Token</label><input type="text" id="s_pp_token" placeholder="PushPlus 用户 Token"></div>
+    <div class="row"><label>ntfy 服务</label><input type="text" id="s_ntfy_server" placeholder="https://ntfy.sh"></div>
+    <div class="row"><label>ntfy 主题</label><input type="text" id="s_ntfy_topic"></div>
+    <div class="row"><label>企微 Webhook</label><input type="text" id="s_webhook"></div>
+    <div class="row"><label></label>
+      <button class="primary" onclick="saveSettings()">保存</button>
+      <button onclick="testNotify()" id="btnTestNotify">发送测试通知</button></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <b style="font-size:13.5px">商品库状态</b>
+      <span class="spacer"></span>
+      <button id="sweepBtn" onclick="runSweep()">立即扫描商品库</button>
+    </div>
+    <div id="stats"></div>
+  </div>
+</div>
+
+</div>
+
+<!-- 商品详情抽屉 -->
+<div class="mask" id="mask" onclick="closeDrawer()"></div>
+<div class="drawer" id="drawer">
+  <div class="dhead">
+    <b style="font-size:14px">商品详情</b>
+    <span class="spacer"></span>
+    <button class="link" onclick="closeDrawer()">关闭 ✕</button>
+  </div>
+  <div class="dbody" id="dbody"></div>
+</div>
+
+<!-- 官方尺码表弹窗（内容由 detail.js 动态生成） -->
+<div id="sizeChartModal" style="display:none"></div>
+
+<!-- 灯箱 -->
+<div id="lb" onclick="if(event.target===this)hideImg()">
+  <div id="lbhint">拖拽移动 · 滚轮缩放 · 双击 1×/2× · ← → 翻页 · Esc 关闭</div>
+  <img id="lbi" alt="" onclick="event.stopPropagation()" ondblclick="toggleZoom(event)">
+  <button id="lbprev" onclick="event.stopPropagation();lbNav(-1)" title="上一张">‹</button>
+  <button id="lbnext" onclick="event.stopPropagation();lbNav(1)" title="下一张">›</button>
+  <div id="lbcount"></div>
+</div>
+
+<script src="/static/js/api.js?v=__V__"></script>
+<script src="/static/js/detail.js?v=__V__"></script>
+<script src="/static/js/shop.js?v=__V__"></script>
+<script src="/static/js/watch.js?v=__V__"></script>
+<script src="/static/js/changes.js?v=__V__"></script>
+<script src="/static/js/hidden.js?v=__V__"></script>
+<script src="/static/js/settings.js?v=__V__"></script>
+<script>
+(async function boot(){
+  await loadCategories();
+  // 按 URL hash 恢复页签：刷新/收藏/直接访问 #monitor 都停在原页签，
+  // 不再每次都跳回商城。
+  const start = (typeof tabFromHash === 'function') ? tabFromHash() : 'shop';
+  if(start === 'shop'){
+    // 商城页：先从 URL 还原搜索词/分类/排序/筛选，再加载商品。
+    // 必须在 loadCategories 之后——还原分类路径要查节点名。
+    if(typeof applyShopStateFromUrl === 'function') applyShopStateFromUrl();
+    await loadShop(true);
+  }else{
+    switchTab(start, true);
+  }
+  refreshBadges();
+  if(typeof refreshHiddenBadge === 'function') refreshHiddenBadge();
+  setInterval(refreshBadges, 60000);
+})();
+</script>
+</body>
+</html>

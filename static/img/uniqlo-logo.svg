@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="UNIQLO">
+  <!-- 优衣库标志：红底白字，UNI 在上、QLO 在下（品牌标志性排布） -->
+  <rect width="120" height="120" fill="#ff0000"/>
+  <g fill="#ffffff" font-family="Helvetica, Arial, 'Helvetica Neue', sans-serif"
+     font-weight="700" text-anchor="middle" letter-spacing="1.2">
+    <text x="60" y="55" font-size="38">UNI</text>
+    <text x="60" y="95" font-size="38">QLO</text>
+  </g>
+</svg>
