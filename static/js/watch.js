@@ -106,27 +106,19 @@ async function refreshMonitorChips(code, prefetched){
   }catch(e){ /* 局部刷新失败不影响主流程 */ }
 }
 
-/* 关注商品分组：羽绒服单独一组；其余先按「裤装 / 上衣」分，
-   再在内部按「外套 / 内搭」细分（裤装用「外穿 / 内搭」）。
-   依据商品名里的关键词判断——官方商品名足够稳定，不用加数据库字段。 */
-const MONITOR_GROUPS = [
-  {key:'down',  label:'羽绒服'},
-  {key:'pants', label:'裤装', subs:[{key:'outer', label:'外穿'}, {key:'inner', label:'内搭'}]},
-  {key:'tops',  label:'上衣', subs:[{key:'outer', label:'外套'}, {key:'inner', label:'内搭'}]},
-];
-function monitorGroupOf(p){
-  const n = String(p.name || '');
-  if(n.indexOf('羽绒') >= 0 || n.indexOf('空气棉') >= 0) return {group:'down', sub:null};
-  if(n.indexOf('裤') >= 0) return {group:'pants', sub: monitorSubOf(n, 'pants')};
-  return {group:'tops', sub: monitorSubOf(n, 'tops')};
-}
-function monitorSubOf(n, group){
-  if(group === 'pants'){
-    // 秋裤/保暖裤/紧身裤属于内搭，其余裤子是外穿
-    return /秋裤|内衣|紧身裤|保暖裤|内搭/.test(n) ? 'inner' : 'outer';
-  }
-  // 上衣：外套/茄克/夹克/开衫/大衣 → 外套；针织衫/T恤/套头衫/衬衫 → 内搭
-  return /外套|茄克|夹克|开衫|大衣/.test(n) ? 'outer' : 'inner';
+/* 关注商品分组：与商城共用同一套自定义分类（taxonomy.py）：
+   上衣 → 外套（羽绒服 / 摇粒绒 / 其他外套）、内搭（短袖 / 长袖）
+   下装 → 裤装（外裤 / 里裤）、裙子、裙裤
+   其他
+   商品分类取自 /api/products 返回的 cat 字段（叶子 code），
+   节点名称与层级取自 /api/categories（后端 taxonomy.NODES）。 */
+async function monitorCatTree(){
+  if(typeof shop !== 'undefined' && shop.cats && shop.cats.length) return shop.cats;
+  try{
+    const d = await api('/api/categories');
+    if(typeof shop !== 'undefined'){ shop.cats = d.nodes || []; shop.counts = d.counts || {}; }
+    return d.nodes || [];
+  }catch(e){ return []; }
 }
 
 async function loadMonitor(){
@@ -146,15 +138,12 @@ async function loadMonitor(){
         '或在详情里订阅，即可开始监控价格与尺码库存。</div>';
       loadWatches(watches); return;
     }
-    // 按品类分组：羽绒服单独；其余先分裤装/上衣，内部再分外套/内搭。
-    // 每个小组内按折扣从高到低（见 byPrice）。
+    // 按自定义分类（cat）分组：先按叶子 code 归桶，再按 taxonomy 的树层级渲染。
+    const catNodes = await monitorCatTree();
     const buckets = {};
     rows.forEach(p => {
-      const g = monitorGroupOf(p);
-      const sub = g.sub || '_';
-      if(!buckets[g.group]) buckets[g.group] = {};
-      if(!buckets[g.group][sub]) buckets[g.group][sub] = [];
-      buckets[g.group][sub].push(p);
+      const c = p.cat || 'other';
+      (buckets[c] = buckets[c] || []).push(p);
     });
     // 组内按折扣从高到低（当前折扣 = 已降百分比），同折扣按现价从高到低，
     // 再按货号稳定排序。折扣越高越接近清仓底价，更值得优先看。
@@ -254,32 +243,34 @@ async function loadMonitor(){
         '<div class="matrix" id="m_'+p.code+'" style="display:none"></div>'+
       '</div>';
     };
-    $('products').innerHTML = MONITOR_GROUPS.map(g => {
-      const b = buckets[g.key];
-      if(!b) return '';
-      let body = '', total = 0;
-      if(g.subs){
-        body = g.subs.map(s => {
-          const list = (b[s.key] || []).slice().sort(byPrice);
-          total += list.length;
-          if(!list.length) return '';
-          return '<div class="msub" data-sub="'+s.key+'">'+
-            '<div class="msub-head"><b>'+esc(s.label)+'</b>'+
-              '<span class="count-chip">'+list.length+' 件</span></div>'+
-            list.map(cardHtml).join('')+
-          '</div>';
-        }).join('');
-      }else{
-        const list = (b['_'] || []).slice().sort(byPrice);
-        total = list.length;
-        body = list.map(cardHtml).join('');
+    // 用分类树递归渲染：有卡片的节点才显示；叶子节点下面直接挂卡片。
+    const byParent = {};
+    catNodes.forEach(n => { (byParent[n.parent_code || ''] = byParent[n.parent_code || ''] || []).push(n); });
+    const leafCards = code => (buckets[code] || []).slice().sort(byPrice);
+    // 统计某节点（含子孙）下的卡片数
+    const countOf = code => {
+      let n = (buckets[code] || []).length;
+      (byParent[code] || []).forEach(k => { n += countOf(k.code); });
+      return n;
+    };
+    const renderNode = (n, depth) => {
+      const kids = byParent[n.code] || [];
+      const cnt = countOf(n.code);
+      if(!cnt) return '';
+      const head = depth === 1
+        ? '<div class="mgroup-head"><b>'+esc(n.name)+'</b><span class="count-chip">'+cnt+' 件</span></div>'
+        : (depth === 2
+          ? '<div class="msub-head"><b>'+esc(n.name)+'</b><span class="count-chip">'+cnt+' 件</span></div>'
+          : '<div class="msub-head" style="font-size:12px;margin:8px 0 4px"><b>'+esc(n.name)+'</b><span class="count-chip">'+cnt+' 件</span></div>');
+      const body = kids.length
+        ? kids.map(k => renderNode(k, depth + 1)).join('')
+        : leafCards(n.code).map(cardHtml).join('');
+      if(depth === 1){
+        return '<div class="mgroup" data-group="'+n.code+'">'+head+body+'</div>';
       }
-      if(!total) return '';
-      return '<div class="mgroup" data-group="'+g.key+'">'+
-        '<div class="mgroup-head"><b>'+esc(g.label)+'</b>'+
-          '<span class="count-chip">'+total+' 件</span>'+
-        '</div>'+ body +'</div>';
-    }).join('');
+      return '<div class="msub" data-sub="'+n.code+'">'+head+body+'</div>';
+    };
+    $('products').innerHTML = (byParent[''] || []).map(n => renderNode(n, 1)).join('');
     // 重绘后还原滚动位置：整块 innerHTML 替换会让页面瞬间变短/变高，
     // 浏览器可能把滚动位置夹掉。还原到替换前的位置，除非用户已经滚到顶。
     if(keepY && window.scrollY !== keepY) window.scrollTo({top: keepY});

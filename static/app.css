@@ -105,9 +105,19 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
   font-size:12.5px;background:#fff;color:var(--fg);outline:none}
 
 /* ---------- 瀑布流 ---------- */
-.grid{column-count:4;column-gap:16px}
-@media (max-width:1180px){.grid{column-count:3}}
-@media (max-width:760px){.grid{column-count:2;column-gap:10px}}
+.grid{column-count:auto}
+.tier-grid{column-count:4;column-gap:16px}
+@media (max-width:1180px){.tier-grid{column-count:3}}
+@media (max-width:760px){.tier-grid{column-count:2;column-gap:10px}}
+/* 价格梯度分段：不同梯度之间用明显分隔（粗线 + 大标题 + 留白） */
+.tier-sec{margin:0 0 26px}
+.tier-sec + .tier-sec{border-top:2px dashed var(--line);padding-top:18px;margin-top:6px}
+.tier-head{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;
+  padding:7px 12px;background:var(--soft);border:1px solid var(--line);
+  border-left:4px solid var(--fg);border-radius:6px}
+.tier-label{font-size:14px;font-weight:700;color:var(--fg)}
+.tier-sub{font-size:12px;color:var(--muted)}
+.tier-count{margin-left:0}
 .tile{break-inside:avoid;margin:0 0 22px;cursor:pointer;position:relative}
 .tile .pic{width:100%;display:block;background:var(--soft);border-radius:4px;
   aspect-ratio:3/4;object-fit:cover}

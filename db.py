@@ -2,6 +2,8 @@
 """SQLite 数据层：商品主档 / SKU 字典 / 库存快照 / 变更事件 / 尺码订阅 / 设置"""
 import base64
 import json
+
+import taxonomy
 import re
 import sqlite3
 import time
@@ -102,6 +104,7 @@ CREATE TABLE IF NOT EXISTS products (
   hist_low_price REAL,
   target_hit    INTEGER DEFAULT 0,
   starred       INTEGER DEFAULT 0,   -- 用户手动点亮星标（纯标记，不影响推送/采集）
+  cat           TEXT,                -- 自定义分类叶子 code（见 taxonomy.py）
   main_pic      TEXT,
   color_pics    TEXT,
   enabled       INTEGER DEFAULT 1,
@@ -333,6 +336,7 @@ class DB:
                 ("products", "hist_low_price", "REAL"),
                 ("products", "target_hit", "INTEGER DEFAULT 0"),
                 ("products", "starred", "INTEGER DEFAULT 0"),
+                ("products", "cat", "TEXT"),
                 ("products", "main_pic", "TEXT"),
                 ("products", "color_pics", "TEXT"),
                 # 商城化（2026-09-21）：products 从「监控清单」升级为「商品库」
@@ -407,6 +411,8 @@ class DB:
                     "INSERT INTO settings(key,value) VALUES('migrated_to_product_code','1')")
             self.conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_products_item_no ON products(item_no)")
+            # 自定义分类：老库/名称变更时补齐（按商品名关键词，幂等且很快）
+            self._reclassify_locked()
             # 存量商品（老监控清单）保持 full 级；新入库商品默认 catalog 级
             self.conn.execute("UPDATE products SET track_level='full' WHERE track_level IS NULL")
             self.conn.execute("UPDATE products SET first_seen_ts=COALESCE(first_seen_ts, created_at)")
@@ -622,6 +628,7 @@ class DB:
         vals.setdefault("main_pic", None)
         vals.setdefault("color_pics", None)
         vals.setdefault("item_no", None)
+        vals["cat"] = taxonomy.classify(vals.get("name") or "")
         vals["now"] = now
         with self._mutex:
             self.conn.execute(
@@ -630,11 +637,12 @@ class DB:
                      main_pic,color_pics,enabled,track_level,created_at,updated_at)
                    VALUES(:code,:product_code,:item_no,:name,:origin_price,:cur_price,
                      :limited_begin,:limited_end,:target_price,:hist_low_price,
-                     COALESCE(:target_hit,0),:main_pic,:color_pics,1,'catalog',:now,:now)
+                     COALESCE(:target_hit,0),:main_pic,:color_pics,1,'catalog',:cat,:now,:now)
                    ON CONFLICT(code) DO UPDATE SET
                      product_code=excluded.product_code,
                      item_no=COALESCE(products.item_no, excluded.item_no),
                      name=excluded.name,
+                     cat=excluded.cat,
                      origin_price=excluded.origin_price, cur_price=excluded.cur_price,
                      limited_begin=excluded.limited_begin, limited_end=excluded.limited_end,
                      target_price=excluded.target_price,
@@ -645,6 +653,24 @@ class DB:
                      updated_at=excluded.updated_at""",
                 vals)
             self.conn.commit()
+
+    def _reclassify_locked(self):
+        """按 taxonomy.classify 重算全部商品的 cat（调用方持有 _mutex）。"""
+        rows = self.conn.execute("SELECT code, name, cat FROM products").fetchall()
+        updates = []
+        for r in rows:
+            cat = taxonomy.classify(r["name"] or "")
+            if cat != (r["cat"] or ""):
+                updates.append((cat, r["code"]))
+        if updates:
+            self.conn.executemany("UPDATE products SET cat=? WHERE code=?", updates)
+        return len(updates)
+
+    def reclassify_all(self) -> int:
+        with self._mutex:
+            n = self._reclassify_locked()
+            self.conn.commit()
+        return n
 
     def set_target_price(self, code: str, target_price):
         """设置/清除预期价。设置时若现价已达标则直接标记 hit，不再推送。"""
@@ -1098,6 +1124,7 @@ class DB:
             "material": it.get("material") or "",
             "upstream_new_ts": it.get("upstream_new_ts"),
             "rank_overall": rank_overall,
+            "cat": taxonomy.classify(it.get("name") or ""),
             "ts": ts,
         }
         for c in self._JSON_COLS:
@@ -1136,13 +1163,13 @@ class DB:
                          hist_low_price,limited_begin,limited_end,main_pic,
                          color_pics,chip_pics,color_nos,gender,sizes,season,
                          material,identity,style_text,upstream_new_ts,
-                         rank_overall,track_level,first_seen_ts,last_seen_ts,enabled,
+                         rank_overall,track_level,cat,first_seen_ts,last_seen_ts,enabled,
                          created_at,updated_at)
                        VALUES(:code,:product_code,:item_no,:name,:origin_price,:cur_price,
                          :hist_low_price,:limited_begin,:limited_end,:main_pic,
                          :color_pics,:chip_pics,:color_nos,:gender,:sizes,
                          :season,:material,:identity,:style_text,
-                         :upstream_new_ts,:rank_overall,'catalog',:ts,:ts,1,:ts,:ts)""",
+                         :upstream_new_ts,:rank_overall,'catalog',:cat,:ts,:ts,1,:ts,:ts)""",
                     vals)
             else:
                 self.conn.execute(
@@ -1157,6 +1184,7 @@ class DB:
                          color_nos=:color_nos,gender=:gender,sizes=:sizes,
                          season=:season,material=:material,
                          identity=:identity,style_text=:style_text,
+                         cat=:cat,
                          upstream_new_ts=:upstream_new_ts,
                          rank_overall=:rank_overall,
                          gone_ts=NULL,last_seen_ts=:ts,updated_at=:ts,
@@ -1418,7 +1446,8 @@ class DB:
                 "SELECT COUNT(*) c FROM products WHERE last_seen_ts >= ?",
                 (now - 86400,)).fetchone()["c"]
             points = self.conn.execute("SELECT COUNT(*) c FROM price_snapshots").fetchone()["c"]
-            cats = self.conn.execute("SELECT COUNT(*) c FROM categories").fetchone()["c"]
+            # 分类数 = 自定义分类树节点数（官方分类已弃用，不再用于导航）
+            cats = len(taxonomy.NODES)
             last = self.conn.execute(
                 "SELECT ts FROM catalog_sweeps WHERE ok=1 ORDER BY id DESC LIMIT 1").fetchone()
             # 角标用「正在监控的商品数」，不是提醒规则条数（后者会一个商品多条）
@@ -1483,8 +1512,14 @@ class DB:
                 "            AND s.sub_code LIKE ?))")
             params += ["%" + q + "%"] * 5
         if category and category != "ALL":
-            where.append("code IN (SELECT code FROM catalog_categories WHERE category_code=?)")
-            params.append(category)
+            if taxonomy.is_custom(category):
+                # 自定义分类：前缀匹配（父节点包含其全部子节点）
+                where.append("(cat = ? OR cat LIKE ?)")
+                params += [category, category + "/%"]
+            else:
+                # 兼容旧官方分类码
+                where.append("code IN (SELECT code FROM catalog_categories WHERE category_code=?)")
+                params.append(category)
         if only_new:
             where.append("rank_new IS NOT NULL")
         if only_discount:
@@ -1497,17 +1532,23 @@ class DB:
             params.append(int(min_discount))
         # 排序定义：归一化为 (SQL 表达式, 方向)。NULL 用哨兵折叠成普通值，
         # 末尾统一以 code DESC 兜底，保证排序全序（keyset 分页的前提）。
+        # 默认排序（overall）= 价格梯度：原价 ≥699（高档）→ 199~698（中档）→ <199（低档），
+        # 同一梯度内按折扣从高到低（折扣力度大的在前）。
+        # 分档边界：原价 < 199 为低档；199 ≤ 原价 < 699 为中档；≥ 699 为高档。
+        # NULL 原价归入低档（与 <199 同组），保证排序全序。
+        _disc_expr = ("CASE WHEN origin_price>0 AND cur_price IS NOT NULL "
+                      "THEN (origin_price-cur_price)*1.0/origin_price ELSE -1 END")
+        _tier_expr = ("CASE WHEN origin_price IS NULL OR origin_price < 199 THEN 0 "
+                      "WHEN origin_price < 699 THEN 1 ELSE 2 END")
         keys = {
-            "overall": [("COALESCE(rank_overall, 9223372036854775807)", "ASC"), ("code", "DESC")],
+            "overall": [(_tier_expr, "DESC"), (_disc_expr, "DESC"), ("code", "DESC")],
             "newest": [("COALESCE(upstream_new_ts, -1)", "DESC"), ("code", "DESC")],
             "new": [("COALESCE(rank_new, 9223372036854775807)", "ASC"),
                     ("COALESCE(first_seen_ts, -1)", "DESC"), ("code", "DESC")],
             "priceAsc": [("COALESCE(cur_price, 1e18)", "ASC"), ("code", "DESC")],
             "priceDesc": [("COALESCE(cur_price, -1)", "DESC"), ("code", "DESC")],
-            "discount": [("CASE WHEN origin_price>0 AND cur_price IS NOT NULL "
-                          "THEN (origin_price-cur_price)/origin_price ELSE -1 END", "DESC"),
-                         ("code", "DESC")],
-        }.get(sort, [("COALESCE(rank_overall, 9223372036854775807)", "ASC"), ("code", "DESC")])
+            "discount": [(_disc_expr, "DESC"), ("code", "DESC")],
+        }.get(sort, [(_tier_expr, "DESC"), (_disc_expr, "DESC"), ("code", "DESC")])
         order_sql = ", ".join("%s %s" % (expr, direction) for expr, direction in keys)
         key_select = ", ".join("%s AS __k%d" % (expr, i) for i, (expr, _) in enumerate(keys))
 
@@ -1771,6 +1812,21 @@ class DB:
             n = cur.rowcount or 0
             self.conn.commit()
         return n
+
+    def custom_category_counts(self) -> Dict[str, int]:
+        """自定义分类每个节点的商品数（与商城列表一致：只统计 enabled=1）。"""
+        with self._mutex:
+            rows = self.conn.execute(
+                "SELECT cat, COUNT(*) c FROM products "
+                "WHERE enabled=1 AND cat IS NOT NULL AND cat<>'' GROUP BY cat").fetchall()
+        leaf = {r["cat"]: r["c"] for r in rows}
+        out: Dict[str, int] = {}
+        for code, n in leaf.items():
+            parts = code.split("/")
+            for i in range(1, len(parts) + 1):
+                p = "/".join(parts[:i])
+                out[p] = out.get(p, 0) + n
+        return out
 
     def category_counts(self) -> Dict[str, int]:
         with self._mutex:

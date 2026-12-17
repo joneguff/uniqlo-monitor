@@ -19,6 +19,24 @@ const shop = {
   cats: [],            // 分类节点（含 level / parent_code）
   counts: {},
   scrollBound: false,
+  curTier: null,       // 当前正在追加的「价格梯度」段（见 tierOf）
+};
+
+/* ---------- 价格梯度（默认排序 overall 用） ----------
+   梯度 3（原价 ≥699）→ 梯度 2（199~698）→ 梯度 1（<199），
+   同一梯度内按折扣从高到低（后端已排好）。前端按梯度分段渲染并加标题，
+   不同梯度之间用明显的分隔条区分。 */
+function tierOf(it){
+  const o = Number(it && it.origin_price);
+  if(!(o > 0)) return 1;
+  if(o >= 699) return 3;
+  if(o >= 199) return 2;
+  return 1;
+}
+const TIER_META = {
+  3: {label: '梯度 3 · 原价 ¥699 以上', sub: '高档'},
+  2: {label: '梯度 2 · 原价 ¥199–698', sub: '中档'},
+  1: {label: '梯度 1 · 原价 ¥199 以下', sub: '低档'},
 };
 
 const SORTS = [
@@ -32,6 +50,8 @@ async function loadCategories(){
     const d = await api('/api/categories');
     shop.cats = d.nodes || [];
     shop.counts = d.counts || {};
+    // 「全部」的件数 = 所有一级分类之和（后端 counts 只按叶子分类统计）
+    shop.allCount = (d.roots || []).reduce((s, c) => s + (shop.counts[c.code] || 0), 0);
   }catch(e){ shop.cats = []; shop.counts = {}; }
   renderCatbar();
 }
@@ -42,7 +62,7 @@ function _children(code){
 function _node(code, name){
   return shop.cats.find(c => c.code === code) || {code: code, name: name || code};
 }
-function _cnt(code){ return shop.counts[code] || 0; }
+function _cnt(code){ return code === 'ALL' ? (shop.allCount || 0) : (shop.counts[code] || 0); }
 function catCode(){ return shop.path.length ? shop.path[shop.path.length-1].code : 'ALL'; }
 function catName(){
   return shop.path.length ? (shop.path[shop.path.length-1].name || catCode()) : '全部商品';
@@ -56,11 +76,8 @@ function shopStateToQuery(){
   const p = new URLSearchParams();
   if(shop.q) p.set('q', shop.q);
   if(shop.path.length) p.set('cat', shop.path.map(n=>n.code).join(','));
-  if(shop.sort && shop.sort !== 'overall') p.set('sort', shop.sort);
+  // 排序固定为「价格梯度 + 折扣降序」，不再写进 URL
   const f = [];
-  if(shop.onlyNew) f.push('new');
-  if(shop.onlyDiscount) f.push('discount');
-  if(shop.onlyDoptimal) f.push('doptimal');
   if(shop.minDiscount) f.push('disc' + shop.minDiscount);
   if(f.length) p.set('f', f.join(','));
   return p.toString();
@@ -90,17 +107,22 @@ function applyShopStateFromUrl(){
   shop.path = cat
     ? cat.split(',').filter(Boolean).map(c => _node(c))
     : [];
-  const sort = p.get('sort') || '';
-  shop.sort = (sort && SORTS.some(s=>s[0]===sort)) ? sort : 'overall';
+  // 旧的 sort 参数（如 ?sort=new）已废弃：排序固定为梯度+折扣
+  shop.sort = 'overall';
+  // 「只看新品 / 只看打折 / 限时特优」三个开关已删除：旧链接里的
+  // f=new 等标记忽略，否则用户会被锁在筛选状态且没有按钮可以取消。
+  shop.onlyNew = false;
+  shop.onlyDiscount = false;
+  shop.onlyDoptimal = false;
   const f = (p.get('f') || '').split(',').filter(Boolean);
-  shop.onlyNew = f.indexOf('new') >= 0;
-  shop.onlyDiscount = f.indexOf('discount') >= 0;
-  shop.onlyDoptimal = f.indexOf('doptimal') >= 0;
   const disc = f.find(x => /^disc\d+$/.test(x));
   shop.minDiscount = disc ? Number(disc.slice(4)) || 0 : 0;
   // 搜索框回填，否则刷新后输入框是空的但结果已过滤，看着很怪
   const el = $('searchInput');
   if(el) el.value = shop.q;
+  // 还原路径后重画分类栏，否则刷新带 cat 参数的链接时，
+  // 列表已按分类过滤（件数也对），但分类栏还停在「全部」。
+  renderCatbar();
 }
 
 /* L1 选择（'ALL' = 全部商品） */
@@ -122,7 +144,7 @@ function goUp(){
   syncShopUrl(); renderCatbar(); loadShop(true);
 }
 
-const LEVEL_LABEL = ['系列', '品类', '细分'];
+const LEVEL_LABEL = ['二级', '三级', '四级'];
 
 /* 分类 chip：全部平铺（换行即多行，不做折叠） */
 function _chips(nodes, level){
@@ -152,8 +174,9 @@ function renderCatbar(){
     (shop.path.length ? '<button class="crumb-back" onclick="goUp()" title="返回上一级">↑ 上级</button>' : '') +
   '</div>';
 
-  // 一级
-  const l1 = [{code: 'ALL', name: '全部', sel: shop.path.length === 0}].concat(
+  // 一级：全部 / 上衣 / 下装 / 其他
+  const allNode = {code: 'ALL', name: '全部', sel: shop.path.length === 0};
+  const l1 = [allNode].concat(
     roots.map(c => ({code: c.code, name: c.name, sel: !!(shop.path[0] && shop.path[0].code === c.code)})));
   h += '<div class="catrow"><span class="lvl">一级</span><div class="chips">' +
        _chips(l1, 0) + '</div></div>';
@@ -181,45 +204,21 @@ function renderCatbar(){
   }
 }
 
-/* ---------- 工具条：筛选开关 + 排序 ---------- */
-function toggleFilter(kind){
-  if(kind === 'new'){
-    shop.onlyNew = !shop.onlyNew;
-    if(shop.onlyNew && shop.sort !== 'new' && shop.sort !== 'newest') shop.sort = 'new';
-  }
-  if(kind === 'discount') shop.onlyDiscount = !shop.onlyDiscount;
-  if(kind === 'doptimal') shop.onlyDoptimal = !shop.onlyDoptimal;
-  syncShopUrl(); loadShop(true);
-}
-
+/* ---------- 工具条：只剩折扣筛选 ---------- */
 function renderToolbar(){
   const tb = $('toolbar');
-  const sw = (on, kind, label) =>
-    '<button class="switch' + (on ? ' on' : '') + '" onclick="toggleFilter(\'' + kind + '\')">' +
-    label + '</button>';
   tb.innerHTML =
-    '<span class="tb-lbl">筛选</span>' +
-    sw(shop.onlyNew, 'new', '只看新品') +
-    sw(shop.onlyDiscount, 'discount', '只看打折') +
-    sw(shop.onlyDoptimal, 'doptimal', '限时特优') +
     (shop.q ? '<span class="count-chip">搜索：' + esc(shop.q) + '</span>' : '') +
-    '<label style="min-width:0;margin-left:4px">折扣 ≥</label>' +
+    '<label style="min-width:0">折扣 ≥</label>' +
     '<select id="discSel" onchange="setDiscount(this.value)">' +
       [0,20,30,50].map(v=>'<option value="'+v+'"'+(shop.minDiscount===v?' selected':'')+'>'+
         (v?('≥'+v+'%'):'不限')+'</option>').join('') +
     '</select>' +
-    '<span class="spacer"></span>' +
-    '<label style="min-width:0">排序</label>' +
-    '<select id="sortSel" onchange="setSort(this.value)">' +
-      SORTS.map(s=>'<option value="'+s[0]+'"'+(shop.sort===s[0]?' selected':'')+'>'+s[1]+'</option>').join('') +
-    '</select>';
+    '<span class="spacer"></span>';
 }
 
-/* 排序/折扣改动统一走这两个函数：先同步 URL 再重新加载，
-   这样刷新或分享链接能还原成同样的排序与折扣档位。 */
-function setSort(v){
-  shop.sort = v; syncShopUrl(); loadShop(true);
-}
+/* 折扣改动：先同步 URL 再重新加载，刷新或分享链接能还原档位。
+   （排序已固定为「价格梯度 + 折扣降序」，不再提供排序下拉框。） */
 function setDiscount(v){
   shop.minDiscount = Number(v) || 0; syncShopUrl(); loadShop(true);
 }
@@ -227,7 +226,8 @@ function setDiscount(v){
 /* ---------- 入口 ---------- */
 async function loadShop(reset){
   if(reset){ shop.page = 1; shop.done = false; shop.total = 0; shop.retry = 0;
-    shop.cursor = null; shop.seen.clear(); $('grid').innerHTML = skeleton(8); }
+    shop.cursor = null; shop.seen.clear(); shop.curTier = null;
+    $('grid').innerHTML = '<div class="tier-grid">'+skeleton(8)+'</div>'; }
   if(shop.loading || shop.done) return;
   shop.loading = true;
   try{
@@ -250,11 +250,40 @@ async function loadShop(reset){
       shop.seen.add(it.code);
       return true;
     });
-    const html = fresh.map(tileHtml).join('');
-    if(html){
-      if(shop.page === 1) $('grid').innerHTML = html;
-      else $('grid').insertAdjacentHTML('beforeend', html);
-    }
+    // 按价格梯度分段渲染：每段一个标题 + 自己的瀑布流容器（.tier-grid）。
+    // 跨页时可能正好停在某个梯度中间，延续该段追加到它的容器里。
+    const appendTiles = (items) => {
+      const grid = $('grid');
+      if(!items.length) return;
+      if(shop.page === 1) grid.innerHTML = '';
+      // 把 items 按连续相同梯度切块
+      const blocks = [];
+      for(const it of items){
+        const t = tierOf(it);
+        const last = blocks[blocks.length - 1];
+        if(last && last.tier === t) last.items.push(it);
+        else blocks.push({tier: t, items: [it]});
+      }
+      for(const b of blocks){
+        let sec = null;
+        const secs = grid.querySelectorAll('.tier-sec');
+        if(secs.length && secs[secs.length - 1].dataset.tier === String(b.tier)){
+          sec = secs[secs.length - 1];        // 延续当前最后一段
+        }
+        if(!sec){
+          const meta = TIER_META[b.tier];
+          grid.insertAdjacentHTML('beforeend',
+            '<div class="tier-sec" data-tier="'+b.tier+'">'+
+              '<div class="tier-head"><span class="tier-label">'+esc(meta.label)+'</span>'+
+                '<span class="tier-sub">'+esc(meta.sub)+'</span></div>'+
+              '<div class="tier-grid"></div></div>');
+          sec = grid.querySelectorAll('.tier-sec')[grid.querySelectorAll('.tier-sec').length - 1];
+        }
+        const tg = sec.querySelector('.tier-grid');
+        tg.insertAdjacentHTML('beforeend', b.items.map(tileHtml).join(''));
+      }
+    };
+    appendTiles(fresh);
     shop.page += 1;
     shop.cursor = d.next_cursor || null;
     const reachedEnd = !items.length || !d.next_cursor ||
@@ -462,6 +491,7 @@ function hideCard(code, btn){
         // 直接移除 DOM，避免整页重排导致滚动位置跳动
         const tile = document.querySelector('.tile[data-code="'+code+'"]');
         if(tile) tile.remove();
+
         // 总件数同步减一
         shop.total = Math.max(0, (shop.total||1) - 1);
         const chip = document.querySelector('#catbar .crumb .cnum');

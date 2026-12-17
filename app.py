@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from collector import Collector, display_colors, is_kids_item, normalize_scopes
 from db import DB, actual_item_nos
+import taxonomy
 from notifier import NotifyError, send
 from uq_client import UQClient, UQError, normalize_gender, normalize_item
 
@@ -652,10 +653,16 @@ def _json_len(v) -> int:
 
 @app.get("/api/categories")
 def api_categories():
-    """官方分类树（含本地商品数）。数据来自官网筛选面，未抓取时为空。"""
-    cats = db.list_categories()
-    counts = db.category_counts()
-    nodes = [{**c, "count": counts.get(c["code"], 0)} for c in cats]
+    """自定义分类树（含商品数）。
+
+    分类逻辑见 taxonomy.py：上衣（外套→羽绒服/摇粒绒/其他外套，内搭→短袖/长袖）、
+    下装（裤装→外裤/里裤，裙子，裙裤）、其他。
+    不再使用优衣库官方分类（官方把性别/系列/营销/专题混在一起，无法按品类筛选）。
+    """
+    counts = db.custom_category_counts()
+    nodes = [{"code": c, "name": name, "parent_code": parent,
+              "level": level, "sort": sort, "count": counts.get(c, 0)}
+             for c, name, parent, level, sort in taxonomy.NODES]
     by_parent: dict = {}
     for n in nodes:
         by_parent.setdefault(n.get("parent_code") or "", []).append(n)
