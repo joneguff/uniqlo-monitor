@@ -802,6 +802,9 @@ def api_catalog_item(code: str):
         "price_series": db.price_series(code),
         "promo_windows": db.list_promo_windows(code),
         "has_stock_detail": bool(skus),
+        # 材质：官方商品说明是图片（/hmall/test/{pc}/material/1.jpg），
+        # 用本地 /img 代理展示；同一入口的材质图路径是固定的，前端拼即可。
+        "material_pic": "/hmall/test/%s/material/1.jpg" % p["product_code"],
     }
 
 

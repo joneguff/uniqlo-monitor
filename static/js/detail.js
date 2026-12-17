@@ -148,7 +148,7 @@ function renderDetail(){
         '<div class="sib" onclick="openDetail(\''+esc(s.code)+'\')">'+
           (s.main_pic ? imgTag(s.main_pic, null, 'thumb-sm', '') : '<div class="thumb-sm"></div>')+
           '<span style="flex:1;min-width:0">'+
-            '<span style="display:block">'+esc(s.name||s.code)+
+            '<span style="display:block" title="'+esc(s.name||s.code)+'">'+esc(shortName(s.name||s.code))+
               (s.gone?' <span class="tag" style="color:#fff;background:#8a8a8a">已下架</span>':'')+'</span>'+
             '<span class="card-code">货号 '+esc((s.item_nos&&s.item_nos.length?s.item_nos.join('、'):'')||s.item_no||'')+
               ' · 入口 '+esc(String(s.product_code).slice(-4))+
@@ -165,22 +165,53 @@ function renderDetail(){
 
   $('dbody').innerHTML =
     '<div class="dmain">'+
-      '<div class="big">'+(big ? '<img class="shot" src="'+esc(big)+'" alt="" '+
-        'data-fb="'+esc(imgUrl(p.main_pic,null))+'" data-fb2="'+esc(imgProxyUrl(p.main_pic,null))+
-        '" onerror="imgFallback(this)" onclick="viewImg(this.src)">' : '')+'</div>'+
-      '<div class="dinfo">'+
-        '<h2 class="dname">'+(p.gender?genderTagHtml(p.gender)+' ':'')+esc(p.name||p.code)+'</h2>'+
-        '<div class="dsub">编号 '+esc(itemNosText||p.code)+
-          (p.season?' · '+esc(p.season):'')+'</div>'+
-        '<div class="dprice"><span class="p">¥'+(p.cur_price??'-')+'</span>'+
-          (p.origin_price&&p.origin_price>p.cur_price
-            ? '<span class="o">¥'+p.origin_price+'</span><span class="d">-'+disc+'%</span>' : '')+
+      // 左栏：图片 + 操作/期望价格，紧贴图片下方，避免右侧色卡较多时中间空一大块
+      '<div class="dside">'+
+        '<div class="big">'+(big ? '<img class="shot" src="'+esc(big)+'" alt="" '+
+          'data-fb="'+esc(imgUrl(p.main_pic,null))+'" data-fb2="'+esc(imgProxyUrl(p.main_pic,null))+
+          '" onerror="imgFallback(this)" onclick="viewImg(this.src)">' : '')+'</div>'+
+        '<div class="dactions">'+
+          '<button class="primary" id="subBtn" onclick="toggleSubscribe()"'+
+            ((gone && !d.subscribed) ? ' disabled' : '')+'>'+
+            (d.subscribed?'监控中 · 点击停止':'加入监控')+'</button>'+
+          '<a class="link" style="align-self:center" href="https://h.uniqlo.cn/product?pid='+esc(p.product_code)+
+            '" target="_blank" rel="noopener">官网页面 ↗</a>'+
         '</div>'+
-        '<div class="dsub">'+(p.hist_low_price!=null?'历史最低 ¥'+p.hist_low_price:'')+'</div>'+
-        '<div class="dbadges">'+badges+'</div>'+
-        (gone ? '<div class="dsub" style="color:var(--accent)">'+
-          '该商品已被判定下架（最后在售 '+fmtTime(p.last_seen_ts,false)+'），'+
-          '不再自动采集；重新上架后自动恢复</div>' : '')+
+        // 期望价格区与关注页卡片保持一致：无 placeholder、输入框收窄数字居中、
+        // 「保存」为文字链接，不再显示清除按钮和说明文字。
+        '<div class="dactions" style="margin-top:0">'+
+          '<span style="align-self:center;font-size:12.5px;color:var(--muted)">期望价格 ¥</span>'+
+          '<input type="text" class="tgin num" id="dTarget" '+
+            'value="'+(p.target_price!=null?p.target_price:'')+'"'+(gone?' disabled':'')+
+            ' onkeydown="if(event.key===\'Enter\')saveDetailTarget()">'+
+          '<button class="link" data-target-save onclick="saveDetailTarget(this)"'+(gone?' disabled':'')+'>保存</button>'+
+        '</div>'+
+      '</div>'+
+      '<div class="dinfo">'+
+        // 上半区：左=名称/价格/历史最低/标签；右=材质图（官网材质成分是图片，
+        // /hmall/test/{pc}/material/1.jpg，点击可看大图）
+        '<div class="dinfo-top">'+
+          '<div class="dinfo-main">'+
+            '<h2 class="dname" title="'+esc(p.name||p.code)+'">'+(p.gender?genderTagHtml(p.gender)+' ':'')+esc(shortName(p.name||p.code))+'</h2>'+
+            '<div class="dsub">编号 '+esc(itemNosText||p.code)+'</div>'+
+            '<div class="dprice"><span class="p">¥'+(p.cur_price??'-')+'</span>'+
+              (p.origin_price&&p.origin_price>p.cur_price
+                ? '<span class="o">¥'+p.origin_price+'</span><span class="d">-'+disc+'%</span>' : '')+
+            '</div>'+
+            '<div class="dsub">'+(p.hist_low_price!=null?'历史最低 ¥'+p.hist_low_price:'')+'</div>'+
+            '<div class="dbadges">'+badges+'</div>'+
+            (gone ? '<div class="dsub" style="color:var(--accent)">'+
+              '该商品已被判定下架（最后在售 '+fmtTime(p.last_seen_ts,false)+'），'+
+              '不再自动采集；重新上架后自动恢复</div>' : '')+
+          '</div>'+
+          (d.material_pic ? '<div class="dmat">'+
+            '<div class="dmat-head">材质</div>'+
+            '<img class="matimg" loading="lazy" src="'+esc(imgProxyUrl(d.material_pic, null))+'"'+
+              ' alt="材质成分" title="点击查看大图"'+
+              ' onclick="viewImg(this.src)"'+
+              ' onerror="this.parentNode.style.display=\'none\'">'+
+          '</div>' : '')+
+        '</div>'+
         // 颜色 / 尺码放在图片右侧信息列里（价格下方），打开详情即可直接选色
         '<div class="dcolors">'+
           '<div class="dcolors-head">颜色 / 尺码'+
@@ -190,28 +221,7 @@ function renderDetail(){
           '</div>'+
           colorHtml+
         '</div>'+
-      '</div>'+    '</div>'+
-    '<div class="dactions">'+
-      '<button class="primary" id="subBtn" onclick="toggleSubscribe()"'+
-        ((gone && !d.subscribed) ? ' disabled' : '')+'>'+
-        (d.subscribed?'监控中 · 点击停止':'加入监控')+'</button>'+
-      '<a class="link" style="align-self:center" href="https://h.uniqlo.cn/product?pid='+esc(p.product_code)+
-        '" target="_blank" rel="noopener">官网页面 ↗</a>'+
-    '</div>'+
-    '<div class="dactions" style="margin-top:0">'+
-      '<span style="align-self:center;font-size:12.5px;color:var(--muted)">期望价格 ¥</span>'+
-      '<input type="text" class="tgin" id="dTarget" placeholder="留空=不提醒" '+
-        'value="'+(p.target_price!=null?p.target_price:'')+'"'+(gone?' disabled':'')+
-        ' onkeydown="if(event.key===\'Enter\')saveDetailTarget()">'+
-      '<button data-target-save onclick="saveDetailTarget(this)"'+(gone?' disabled':'')+'>保存</button>'+
-      (p.target_price!=null ? '<button onclick="clearDetailTarget(this)"'+(gone?' disabled':'')+'>清除</button>' : '')+
-      '<span class="hint" style="align-self:center;margin-top:0">'+
-        (p.target_price==null
-          ? '留空 = 不推价格提醒；填 0 = 任何降价都推'
-          : (Number(p.target_price)===0
-              ? '当前：任何降价都会推送'
-              : '当前：跌到 ¥'+p.target_price+' 才推送'))+
-        '（设置后会自动加入监控）</span>'+
+      '</div>'+
     '</div>'+
     siblingHtml+
     '<div class="sect" id="matrixSect"><h3>尺码库存'+

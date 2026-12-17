@@ -214,7 +214,7 @@ async function loadMonitor(){
               '<span class="card-title-link" title="查看商品详情"'+
                 ' onclick="event.stopPropagation();openDetail(\''+p.code+'\')">'+
                 (p.gender?genderTagHtml(p.gender):'')+
-                '<span class="card-name">'+esc(p.name||p.code)+'</span>'+
+                '<span class="card-name" title="'+esc(p.name||p.code)+'">'+esc(shortName(p.name||p.code))+'</span>'+
                 '<span class="card-code">'+esc((p.item_nos&&p.item_nos.length?p.item_nos.join('、'):'')||p.item_no||p.code)+'</span>'+
                 promoBadgesHtml(p.identity)+
               '</span>'+
@@ -415,7 +415,7 @@ async function loadWatches(prefetched){
         : '<div class="thumb-sm"></div>';
       return '<div class="ev">'+pic+
         '<span style="flex:1;min-width:0">'+
-          '<span style="display:block">'+esc(first.name||pc)+
+          '<span style="display:block" title="'+esc(first.name||pc)+'">'+esc(shortName(first.name||pc))+
             ' <span class="card-code">'+esc(first.item_no||pc)+'</span></span>'+
           '<span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:3px">'+
             list.map(x=>'<span class="wchip">'+esc(watchLabel(x))+

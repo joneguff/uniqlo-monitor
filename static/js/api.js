@@ -4,6 +4,15 @@ const $ = id => document.getElementById(id);
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+/* 展示用商品名：只保留第一个「/」前的部分。
+   官网商品名常带「/长袖衬衣休闲纯棉薄外套」「/水洗产品」这类补充关键词，
+   是给搜索用的，界面里显性显示很啰嗦。原始 name 仍保留在数据里用于搜索/alt。 */
+function shortName(name){
+  const s = String(name == null ? '' : name);
+  const i = s.search(/[\/／]/);
+  return i > 0 ? s.slice(0, i).trim() : s;
+}
+
 function show(msg, isErr){
   $('msg').innerHTML = '<div class="msg' + (isErr?' err':'') + '">' + msg + '</div>';
   if(!isErr) setTimeout(()=>{ if($('msg').innerText===msg) $('msg').innerHTML=''; }, 6000);

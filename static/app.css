@@ -106,9 +106,10 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
 
 /* ---------- 瀑布流 ---------- */
 .grid{column-count:auto}
-.tier-grid{column-count:4;column-gap:16px}
-@media (max-width:1180px){.tier-grid{column-count:3}}
-@media (max-width:760px){.tier-grid{column-count:2;column-gap:10px}}
+/* 卡片改为横向布局（图左文右），用网格排布；文字字号保持原样 */
+.tier-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));
+  gap:12px;align-items:start}
+@media (max-width:680px){.tier-grid{grid-template-columns:1fr;gap:10px}}
 /* 价格梯度分段：不同梯度之间用明显分隔（粗线 + 大标题 + 留白） */
 .tier-sec{margin:0 0 26px}
 .tier-sec + .tier-sec{border-top:2px dashed var(--line);padding-top:18px;margin-top:6px}
@@ -118,21 +119,36 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
 .tier-label{font-size:14px;font-weight:700;color:var(--fg)}
 .tier-sub{font-size:12px;color:var(--muted)}
 .tier-count{margin-left:0}
-.tile{break-inside:avoid;margin:0 0 22px;cursor:pointer;position:relative}
-.tile .pic{width:100%;display:block;background:var(--soft);border-radius:4px;
-  aspect-ratio:3/4;object-fit:cover}
+/* 卡片：整体一块浅色底纹，图左文右 */
+.tile{cursor:pointer;position:relative;background:var(--soft);
+  border:1px solid var(--line);border-radius:8px;padding:8px;
+  transition:box-shadow .15s,border-color .15s}
+.tile:hover{border-color:#d6d6d6;box-shadow:0 2px 10px rgba(0,0,0,.06)}
+.tile-inner{display:flex;gap:10px;align-items:flex-start}
+.tile-pic{position:relative;flex:none;width:104px}
+.tile .pic{width:104px;height:139px;display:block;background:#fff;border-radius:5px;
+  object-fit:cover}
+.tile-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
 /* 标题行：性别标签在前 + 标题文字（文字仍限 2 行，标签不参与截断） */
-.tile .nm{font-size:13px;line-height:1.45;margin:8px 0 4px;display:flex;
+.tile .nm{font-size:13px;line-height:1.45;margin:0;display:flex;
   align-items:flex-start;gap:5px}
 .tile .nm .nm-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
   overflow:hidden;min-width:0;flex:1}
 .tile .nm .tag.gender{flex:none;margin-top:1px}
+/* 价格突出：现价更大更粗 */
 .tile .pr{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
-.tile .pr .p{font-size:15px;font-weight:700;letter-spacing:-.02em}
+.tile .pr .p{font-size:20px;font-weight:800;letter-spacing:-.03em;color:var(--fg)}
 .tile .pr .o{font-size:12px;color:var(--muted);text-decoration:line-through}
-.tile .pr .d{font-size:11.5px;color:#fff;background:var(--accent);border-radius:3px;
+.tile .pr .d{font-size:12px;color:#fff;background:#a8a8a8;border-radius:3px;
   padding:0 5px;font-weight:600}
-.tile .tags{display:flex;gap:5px;margin-top:5px;flex-wrap:wrap;min-height:17px}
+/* 折扣档位颜色：50%+ 最深、30%+ 次之、10%+ 最浅（价格与折扣标签同步变化） */
+.tile .pr.d50 .p{color:#c8001a}
+.tile .pr.d50 .d{background:#c8001a;color:#fff}
+.tile .pr.d30 .p{color:#e05364}
+.tile .pr.d30 .d{background:#e05364;color:#fff}
+.tile .pr.d10 .p{color:#ef96a2}
+.tile .pr.d10 .d{background:#f6c3ca;color:#8a2b3a}
+.tile .tags{display:flex;gap:5px;margin-top:auto;flex-wrap:wrap;min-height:17px}
 .tag{font-size:11px;border:1px solid var(--line);border-radius:3px;padding:0 5px;color:var(--muted)}
 .tag.new{color:#fff;background:#1a1a1a;border-color:#1a1a1a}
 /* 营销标签：超值精选用强调红，限时特优用中性灰（两者视觉上明确区分） */
@@ -143,13 +159,13 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
 .tag.gender{color:#4a5b6e;border-color:#d4dee8;background:#f2f6fa;white-space:nowrap}
 .tag.gender b{font-weight:600;color:#2f3f50}
 .tag.gender:only-child{margin-left:0}
-.tile .subbtn{position:absolute;right:6px;top:6px;background:rgba(255,255,255,.94);
-  border:1px solid var(--line);border-radius:14px;padding:2px 10px;font-size:11.5px;
+.tile .subbtn{position:absolute;right:4px;top:4px;background:rgba(255,255,255,.94);
+  border:1px solid var(--line);border-radius:14px;padding:2px 8px;font-size:11px;
   opacity:0;transition:opacity .15s;cursor:pointer}
 .tile:hover .subbtn{opacity:1}
 .tile .subbtn.on{opacity:1;background:var(--ok);border-color:var(--ok);color:#fff}
 /* 删除（从商城移除）按钮：左上角，悬停才显形，避免日常浏览时太扎眼 */
-.tile .delbtn{position:absolute;left:6px;top:6px;width:24px;height:24px;padding:0;
+.tile .delbtn{position:absolute;left:4px;top:4px;width:22px;height:22px;padding:0;
   display:flex;align-items:center;justify-content:center;
   background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:50%;
   font-size:12px;line-height:1;color:var(--muted);cursor:pointer;
@@ -171,8 +187,10 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
 .dscroll-imgs img{width:52px;height:52px;object-fit:cover;border:1px solid var(--line);
   border-radius:5px;cursor:pointer;flex:none;background:var(--soft)}
 .dscroll-imgs img.on{border-color:var(--fg)}
-.dmain{display:flex;gap:16px;margin-bottom:6px}
-.dmain .big{width:210px;flex:none}
+.dmain{display:flex;gap:16px;margin-bottom:6px;align-items:flex-start}
+/* 左栏：图片 + 操作区紧贴图片下方（右侧色卡再长也不会把操作区往下挤） */
+.dside{width:210px;flex:none;display:flex;flex-direction:column}
+.dmain .big{width:100%}
 .dmain .big img{width:100%;border-radius:5px;background:var(--soft);cursor:zoom-in}
 .dinfo{flex:1;min-width:0}
 .dname{font-size:16px;font-weight:700;line-height:1.4;margin:0 0 4px}
@@ -181,6 +199,17 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
 .dprice .p{font-size:24px;font-weight:700;letter-spacing:-.02em}
 .dprice .o{font-size:13px;color:var(--muted);text-decoration:line-through}
 .dbadges{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+/* 信息列上半区：左文字 / 右材质图（官网材质成分是图片 material/1.jpg） */
+.dinfo-top{display:flex;gap:12px;align-items:flex-start}
+.dinfo-main{flex:1;min-width:0}
+.dmat{flex:none;width:170px}
+.dmat-head{font-size:12.5px;font-weight:600;color:var(--fg);margin-bottom:6px}
+.dmat .matimg{display:block;max-width:100%;width:100%;border:1px solid var(--line);
+  border-radius:5px;background:#fff;cursor:zoom-in}
+@media (max-width:640px){
+  .dinfo-top{flex-direction:column}
+  .dmat{width:100%}
+}
 /* 颜色 / 尺码：放在图片右侧信息列里（价格下方），比独立区块更紧凑 */
 .dcolors{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 .dcolors-head{display:flex;align-items:center;gap:8px;font-size:12.5px;
@@ -190,7 +219,11 @@ select{border:1px solid var(--line);border-radius:5px;padding:6px 9px;font:inher
 /* 窄屏：图片与信息列改为上下排布，色卡恢复整行宽度，避免被挤成两列堆叠 */
 @media (max-width:640px){
   .dmain{flex-direction:column;gap:10px}
-  .dmain .big{width:100%}
+  /* 窄屏去掉左栏包裹，让 图片 → 信息 → 操作区 保持原来的上下顺序 */
+  .dside{display:contents}
+  .dmain .big{width:100%;order:1}
+  .dinfo{order:2}
+  .dside .dactions{order:3}
   .dcolors-head{white-space:normal}
 }
 .dactions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px}

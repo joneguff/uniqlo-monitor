@@ -35,7 +35,7 @@ function hiddenRowHtml(p){
       '<span style="flex:1;min-width:0">'+
         '<span style="display:block">'+
           (p.gender ? genderTagHtml(p.gender) : '')+
-          esc(p.name || p.code)+' '+gone+
+          '<span title="'+esc(p.name||p.code)+'">'+esc(shortName(p.name||p.code))+'</span> '+gone+
         '</span>'+
         '<span class="card-code">'+esc(nos)+
           (p.hist_low_price != null ? ' · 史低 ¥'+p.hist_low_price : '')+

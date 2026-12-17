@@ -43,7 +43,7 @@ async function loadChanges(){
         '<span class="k k-'+(diff<0?'PRICE_DOWN':'PRICE_UP')+'">'+(diff<0?'降价':'涨价')+'</span>'+
         pic +
         '<span style="flex:1;min-width:0">'+
-          '<span style="display:block">'+esc(c.name||c.code)+
+          '<span style="display:block" title="'+esc(c.name||c.code)+'">'+esc(shortName(c.name||c.code))+
           ' <span class="card-code">'+esc((c.item_nos&&c.item_nos.length?c.item_nos.join('、'):'')||c.item_no||c.code)+'</span>'+
           '</span>'+
           '<span class="card-code">¥'+c.old_price+' → ¥'+c.new_price+

@@ -336,8 +336,20 @@ function tagsHtml(it){
   return t.join('');
 }
 
+/* 折扣档位 → 颜色深浅：50%+ 最深、30%+ 次之、10%+ 最浅；
+   <10% 视为几乎没打折，不用红色（价格保持默认黑、折扣标签灰色）。 */
+function discTierClass(pct){
+  const d = Number(pct) || 0;
+  if(d >= 50) return 'd50';
+  if(d >= 30) return 'd30';
+  if(d >= 10) return 'd10';
+  return '';
+}
+
 function tileHtml(it){
-  const disc = it.discount_pct > 0
+  const hasDisc = it.discount_pct > 0;
+  const tierCls = discTierClass(it.discount_pct);
+  const disc = hasDisc
     ? '<span class="d">-'+it.discount_pct+'%</span>' : '';
   const origin = (it.origin_price && it.origin_price > it.cur_price)
     ? '<span class="o">¥'+it.origin_price+'</span>' : '';
@@ -352,15 +364,22 @@ function tileHtml(it){
     : '';
   // 性别放在标题前（男款/男女同款 这种写法），尺码基准一眼可见
   const genderTag = genderTagHtml(it.gender);
+  // 布局：图片在左，文字信息在右（价格放大突出）；整张卡片一块浅色底纹
   return '<div class="tile" data-code="'+it.code+'" onclick="openDetail(\''+it.code+'\')">'+
-      pic +
-      '<button class="subbtn'+(it.subscribed?' on':'')+'" onclick="event.stopPropagation();'+
-        'quickSubscribe(\''+it.code+'\',this)">'+(it.subscribed?'监控中':'加入监控')+'</button>'+
-      '<button class="delbtn" data-delcard="'+it.code+'" title="从商城移除（不会自动加回来）"'+
-        ' onclick="event.stopPropagation();hideCard(\''+it.code+'\',this)">✕</button>'+
-      '<div class="nm">'+genderTag+'<span class="nm-text">'+esc(it.name||it.code)+'</span></div>'+
-      '<div class="pr"><span class="p">¥'+(it.cur_price??'-')+'</span>'+origin+disc+'</div>'+
-      '<div class="tags">'+tagsHtml(it)+entry+'</div>'+
+      '<div class="tile-inner">'+
+        '<div class="tile-pic">'+
+          pic +
+          '<button class="subbtn'+(it.subscribed?' on':'')+'" onclick="event.stopPropagation();'+
+            'quickSubscribe(\''+it.code+'\',this)">'+(it.subscribed?'监控中':'加入监控')+'</button>'+
+          '<button class="delbtn" data-delcard="'+it.code+'" title="从商城移除（不会自动加回来）"'+
+            ' onclick="event.stopPropagation();hideCard(\''+it.code+'\',this)">✕</button>'+
+        '</div>'+
+        '<div class="tile-info">'+
+          '<div class="nm">'+genderTag+'<span class="nm-text" title="'+esc(it.name||it.code)+'">'+esc(shortName(it.name||it.code))+'</span></div>'+
+          '<div class="pr'+(tierCls?' '+tierCls:'')+'"><span class="p">¥'+(it.cur_price??'-')+'</span>'+origin+disc+'</div>'+
+          '<div class="tags">'+tagsHtml(it)+entry+'</div>'+
+        '</div>'+
+      '</div>'+
     '</div>';
 }
 
@@ -417,9 +436,13 @@ function patchTile(tile, it){
   // 价格
   const pr = tile.querySelector('.pr');
   if(pr){
-    const disc = it.discount_pct > 0 ? '<span class="d">-'+it.discount_pct+'%</span>' : '';
+    const hasDisc = it.discount_pct > 0;
+    const disc = hasDisc ? '<span class="d">-'+it.discount_pct+'%</span>' : '';
     const origin = (it.origin_price && it.origin_price > it.cur_price)
       ? '<span class="o">¥'+it.origin_price+'</span>' : '';
+    const tierCls = discTierClass(it.discount_pct);
+    pr.classList.remove('d50','d30','d10');
+    if(tierCls) pr.classList.add(tierCls);
     pr.innerHTML = '<span class="p">¥'+(it.cur_price??'-')+'</span>'+origin+disc;
   }
   // 标签（新品/活动）可能变化，但保留货号那一项
