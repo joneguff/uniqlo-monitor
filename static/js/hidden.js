@@ -60,7 +60,8 @@ async function unhideCard(code, btn){
     const left = box ? box.querySelectorAll('[data-hidden]').length : 0;
     refreshHiddenBadge(left);
     if(!left && box) loadHidden();
-    if(typeof loadShop === 'function') loadShop(true);
+    // 恢复后分类件数会变，商城列表也要能立刻看到这张卡
+    syncHiddenChange({reloadShop: true});
   }catch(e){
     show('恢复失败：'+esc(e.message), true);
   }finally{ done(); }

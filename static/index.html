@@ -7,26 +7,27 @@
 <link rel="stylesheet" href="/static/app.css?v=__V__">
 </head>
 <body>
-<div class="wrap">
-
-<header>
-  <div class="brand" onclick="switchTab('shop')"><img class="logo" src="/static/img/uniqlo-logo.svg" alt="UNIQLO"></div>
-  <div class="spacer"></div>
-  <input type="text" id="searchInput" placeholder="搜索商品名 / 编号，如 卫衣、483722"
-         onkeydown="if(event.key==='Enter')doSearch()">
-  <button onclick="doSearch()">搜索</button>
-  <button class="link" onclick="clearSearch()">清除</button>
-  <button onclick="runSweep()" id="btnSweepTop" title="抓取官网商品库（分类/价格/新品）">更新商品库</button>
+<!-- 顶栏：底部分隔线跨整个视口，内部内容与下方 .wrap 同宽对齐（左右边线一致） -->
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand" onclick="switchTab('shop')"><img class="logo" src="/static/img/uniqlo-logo.svg" alt="UNIQLO"></div>
+    <div class="tabs">
+      <div class="tab on" data-tab="shop" onclick="switchTab('shop')">商城</div>
+      <div class="tab" data-tab="monitor" onclick="switchTab('monitor')">关注<span class="count-chip" id="badge-monitor"></span></div>
+      <div class="tab" data-tab="changes" onclick="switchTab('changes')">变价</div>
+      <div class="tab" data-tab="events" onclick="switchTab('events')">变更日志</div>
+      <div class="tab" data-tab="hidden" onclick="switchTab('hidden')">已隐藏<span class="count-chip" id="badge-hidden"></span></div>
+      <div class="tab" data-tab="settings" onclick="switchTab('settings')">设置</div>
+    </div>
+    <div class="spacer"></div>
+    <input type="text" id="searchInput" style="width:120px"
+           onkeydown="if(event.key==='Enter')doSearch()">
+    <button onclick="doSearch()">搜索</button>
+    <button onclick="runSweep()" id="btnSweepTop" title="抓取官网商品库（分类/价格/新品）">更新商品库</button>
+  </div>
 </header>
 
-<div class="tabs">
-  <div class="tab on" data-tab="shop" onclick="switchTab('shop')">商城</div>
-  <div class="tab" data-tab="monitor" onclick="switchTab('monitor')">关注<span class="count-chip" id="badge-monitor"></span></div>
-  <div class="tab" data-tab="changes" onclick="switchTab('changes')">变价</div>
-  <div class="tab" data-tab="events" onclick="switchTab('events')">变更日志</div>
-  <div class="tab" data-tab="hidden" onclick="switchTab('hidden')">已隐藏<span class="count-chip" id="badge-hidden"></span></div>
-  <div class="tab" data-tab="settings" onclick="switchTab('settings')">设置</div>
-</div>
+<div class="wrap">
 
 <div id="msg"></div>
 
@@ -45,12 +46,9 @@
 <!-- 关注（监控 + 尺码订阅） -->
 <div id="tab-monitor" style="display:none">
   <div class="row" style="margin:14px 0 10px">
-    <input type="text" id="addCode" placeholder="按货号添加，如 486612" style="width:170px"
+    <input type="text" id="addCode" style="width:100px"
            onkeydown="if(event.key==='Enter')addByCode()">
-    <button onclick="addByCode()">添加关注</button>
-    <button onclick="collectAll()">全部刷新</button>
-    <button onclick="loadMonitor()">重新加载</button>
-    <span class="note" style="margin:0">关注 = 价格+库存持续监控（30 分钟一次），降价/达标/补货按设置推送。</span>
+    <button onclick="addByCode(this)">添加关注</button>
   </div>
   <div id="products"></div>
   <div id="watches"></div>
@@ -131,6 +129,17 @@
     </div>
     <div id="stats"></div>
   </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <b style="font-size:13.5px">局域网访问</b>
+      <span class="spacer"></span>
+      <button onclick="loadNetInfo()">刷新地址</button>
+    </div>
+    <div id="netinfo" style="font-size:13px;color:var(--muted)">
+      换网络后 IP 会变，点「刷新地址」查看当前可用地址。
+    </div>
+  </div>
 </div>
 
 </div>
@@ -159,6 +168,7 @@
 </div>
 
 <script src="/static/js/api.js?v=__V__"></script>
+<script src="/static/js/sync.js?v=__V__"></script>
 <script src="/static/js/detail.js?v=__V__"></script>
 <script src="/static/js/shop.js?v=__V__"></script>
 <script src="/static/js/watch.js?v=__V__"></script>
@@ -181,7 +191,9 @@
   }
   refreshBadges();
   if(typeof refreshHiddenBadge === 'function') refreshHiddenBadge();
-  setInterval(refreshBadges, 60000);
+  // 轮询数据版本：别的设备/标签页改了数据，本页 20 秒内自动跟上，
+  // 不需要手动刷新。首次调用只记录版本号，不触发任何刷新。
+  if(typeof startStatePolling === 'function') startStatePolling(20);
 })();
 </script>
 </body>

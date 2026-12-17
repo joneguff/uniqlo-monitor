@@ -50,6 +50,14 @@ class UQError(Exception):
     """接口调用失败或返回结构异常。"""
 
 
+class UQNetworkError(UQError):
+    """网络层故障（DNS 解析失败、连接超时、断网）。
+
+    与「商品不存在」必须区分开：网络问题不代表商品下架，
+    否则断网时会把所有关注商品误判成已下架并停止采集。
+    """
+
+
 def _list_body(category_code: str = "ALL", page: int = 1, page_size: int = PAGE_SIZE_MAX,
                rank: str = "overall", with_side_bar: str = "N", sex=None, identity=None,
                price_low: float = 0, price_high: float = 0,
@@ -138,6 +146,25 @@ def normalize_gender(it: dict) -> str:
     return roots[0]
 
 
+def item_matches_no(it: dict, item_no: str) -> bool:
+    """搜索条目是否属于该 6 位货号。
+
+    官网把同一款的多个颜色拆成不同「货号」：卡片标题 code 是主货号（如 486175），
+    但部分颜色有自己的货号（如 478277），体现在 styleText 的 `货号/色号名` 前缀里。
+    只比 code 会把这类颜色货号全部判成「未找到」。
+    """
+    item_no = str(item_no or "").strip()
+    if not item_no:
+        return False
+    if str(it.get("code") or "").strip() == item_no:
+        return True
+    for st in (it.get("styleText") or []):
+        m = re.match(r"^\s*(\d{6})\s*[/／]", str(st or ""))
+        if m and m.group(1) == item_no:
+            return True
+    return False
+
+
 def normalize_item(it: dict) -> dict:
     """列表条目 -> 入库结构（字段名对齐 products 表）。只做字段搬运，不构造数据。"""
     return {
@@ -216,6 +243,7 @@ class UQClient:
 
     def _request(self, method: str, url: str, headers: dict, body: dict = None) -> dict:
         last_err = None
+        net_err = False
         for attempt in range(self.retries + 1):
             self._throttle()
             try:
@@ -223,6 +251,7 @@ class UQClient:
                                       json=body if body is not None else None)
                 if r.status_code != 200:
                     last_err = "HTTP %s" % r.status_code
+                    net_err = r.status_code >= 500 or r.status_code == 429
                     time.sleep(0.8)
                     continue
                 data = r.json()
@@ -232,9 +261,15 @@ class UQClient:
             except UQError:
                 raise
             except Exception as e:          # noqa: BLE001
+                # httpx 的连接/超时/DNS 异常都属于网络层，不是商品本身的问题
                 last_err = str(e)
+                net_err = True
                 time.sleep(0.8)
-        raise UQError("请求失败 %s (%s)" % (url, last_err))
+        msg = "请求失败 %s (%s)" % (url, last_err)
+        # 网络故障用专门类型抛出，调用方据此避免误判「商品下架」
+        if net_err:
+            raise UQNetworkError(msg)
+        raise UQError(msg)
 
     # ---------- 1. 搜索 ----------
     def search(self, keyword: str, page: int = 1, page_size: int = 20) -> list:
@@ -274,12 +309,19 @@ class UQClient:
         r = self.browse(category_code=seed_code, page=1, page_size=5, with_side_bar="Y")
         return parse_category_tree(r["facets"])
 
+    def search_by_item_no(self, item_no: str) -> list:
+        """按 6 位货号查全部入口（标题货号或色号子货号都算）。"""
+        item_no = str(item_no or "").strip()
+        if not item_no:
+            return []
+        return [it for it in self.search(item_no, page_size=20)
+                if item_matches_no(it, item_no)]
+
     def resolve(self, code: str) -> dict:
         """6 位商品编号 -> 商品条目（含内部 productCode）。精确匹配，不做模糊回退。"""
         code = str(code).strip()
-        for it in self.search(code, page_size=20):
-            if str(it.get("code")) == code:
-                return it
+        for it in self.search_by_item_no(code):
+            return it
         raise UQError("未找到商品编号 %s（可能已下架）" % code)
 
     # ---------- 2. H5 详情 ----------

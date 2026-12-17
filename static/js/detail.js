@@ -271,6 +271,25 @@ async function renderMatrixIfAny(code){
   }
 }
 
+/* 重新拉取并重绘当前详情（状态同步中心用）。
+
+   只在抽屉正开着同一个商品时才有意义：别的地方改了数据（比如监控页
+   暂停了商品、后台采集到了新库存），抽屉里显示的按钮/矩阵必须跟着变，
+   否则用户得关掉再打开才能看到新状态。 */
+async function refreshDetail(code){
+  const target = code || detail.code;
+  if(!target || !detailOpen(target)) return;
+  try{
+    const d = await api('/api/catalog/'+target);
+    // 请求期间用户可能已经切到别的商品
+    if(detail.code !== target) return;
+    detail.data = d;
+    renderDetail();
+  }catch(e){
+    /* 详情刷新失败不该打断用户：保留旧内容，下轮轮询再试 */
+  }
+}
+
 function pickColor(no){
   detail.color = (detail.color === no) ? null : no;
   const c = (detail.data.colors||[]).find(x=>x.no===detail.color);
@@ -307,13 +326,8 @@ async function toggleSubscribe(){
     }
     detail.data = await api('/api/catalog/'+code);
     renderDetail();
-    // 背后的商城卡片同步状态：详情页刚点完关注，关掉抽屉要能立刻看到「监控中」，
-    // 不能等下次整页刷新。局部改按钮/标签，不重新拉列表（避免图片重载与滚动跳位）。
-    if(typeof syncTileSubscribed === 'function'){
-      syncTileSubscribed(code, !!detail.data.subscribed);
-    }
-    refreshBadges();
-    if($('tab-monitor').style.display !== 'none') loadMonitor();
+    // 关注状态变了：商城卡片、角标、关注页统一走同步中心。
+    syncSubscribeChange(code, !!detail.data.subscribed);
   }catch(e){ show('操作失败：'+esc(e.message), true); }
   finally{ done(); }
 }
@@ -341,14 +355,9 @@ async function saveDetailTarget(btn){
     show(msg);
     detail.data = await api('/api/catalog/'+detail.code);
     renderDetail();
-    // 设置期望价格会自动开启监控（后端 monitored=true），背后的商城卡片
-    // 必须同步成「监控中」+「已关注」，否则关掉抽屉会看到状态不一致。
-    if(typeof syncTileSubscribed === 'function'){
-      syncTileSubscribed(detail.code, !!detail.data.subscribed);
-    }
-    refreshBadges();
-    if(typeof loadMonitor === 'function' && $('tab-monitor')
-       && $('tab-monitor').style.display !== 'none') loadMonitor();
+    // 设置期望价格会自动开启监控（后端 monitored=true）：商城卡片、
+    // 角标、关注页都要同步，否则关掉抽屉会看到状态不一致。
+    syncSubscribeChange(detail.code, !!detail.data.subscribed);
   }catch(e){ show('保存失败：'+esc(e.message), true); }
   finally{ done(); }
 }
@@ -377,6 +386,8 @@ async function pullSizes(){
     detail.data.has_stock_detail = true;
     await renderMatrix(code);
     show('已拉取最新尺码库存');
+    // 价格/库存刚更新：商城卡片和关注页的数字也要跟着变
+    syncProductData([code]);
   }catch(e){
     const b = $('matrixBox');
     if(b) b.innerHTML = '<div style="color:#8a2b2b;font-size:12.5px">'+esc(e.message)+'</div>';
@@ -445,10 +456,14 @@ async function renderMatrix(code, boxEl){
           const watched = w.some(same);
           const args = [rpc, c, s, r.color_no || '', r.size_no || '']
             .map(v=>esc(String(v||'')).replace(/'/g,'')).map(v=>"'"+v+"'").join(',');
-          h += '<td class="cell '+cls+(watched?' watched':'')+'" title="快递 '+(q??'-')+
+          // data-* 用于点击后就地切换红框（不重绘整个矩阵 → 不会闪）
+          h += '<td class="cell '+cls+(watched?' watched':'')+'"'+
+               ' data-pc="'+esc(rpc)+'" data-cno="'+esc(r.color_no||'')+'"'+
+               ' data-sno="'+esc(r.size_no||'')+'" data-color="'+esc(c)+'" data-size="'+esc(s)+'"'+
+               ' title="快递 '+(q??'-')+
                ' | 前置仓 '+(r.bpl??'-')+' | 大仓 '+(r.dc??'-')+' | 在途 '+(r.transit??'-')+
                '\n入口 '+esc(rpc)+
-               '\n点击订阅/取消 '+esc(c)+' '+esc(s)+'" onclick="toggleWatch('+args+')">'+txt+'</td>';
+               '\n点击订阅/取消 '+esc(c)+' '+esc(s)+'" onclick="toggleWatch('+args+',this)">'+txt+'</td>';
         });
         h += '</tr>';
       });
@@ -465,7 +480,18 @@ async function renderMatrix(code, boxEl){
   }catch(e){ box.innerHTML = '<span style="color:#8a2b2b">'+esc(e.message)+'</span>'; }
 }
 
-async function toggleWatch(pc, color, size, colorNo, sizeNo){
+/* 就地切换所有矩阵里对应色码格子的红框（不重绘矩阵）。
+   匹配口径与渲染时一致：优先官方色号/尺码号，没有则退回展示名。 */
+function setWatchCells(pc, color, size, colorNo, sizeNo, on){
+  document.querySelectorAll('td.cell').forEach(td=>{
+    if(td.dataset.pc !== pc) return;
+    const okC = colorNo ? td.dataset.cno === colorNo : td.dataset.color === color;
+    const okS = sizeNo ? td.dataset.sno === sizeNo : td.dataset.size === size;
+    if(okC && okS) td.classList.toggle('watched', !!on);
+  });
+}
+
+async function toggleWatch(pc, color, size, colorNo, sizeNo, cell){
   try{
     const w = await api('/api/watches');
     // 优先按官方色号/尺码号匹配，退回到展示名
@@ -485,19 +511,30 @@ async function toggleWatch(pc, color, size, colorNo, sizeNo){
         product_code: pc, size, color, color_no: colorNo || '', size_no: sizeNo || ''});
       show('已添加提醒：'+color+' '+size+'（降价 / 补货 / 低库存）');
     }
+    const added = !exist;
+    // 就地切换所有矩阵里对应格子的红框，不重绘整个矩阵。
+    // 之前这里会重新拉矩阵 + 整页 loadMonitor，整个列表会先变「加载中…」
+    // 再重画，看起来就是「点一下突然闪一下」。
+    setWatchCells(pc, color, size, colorNo, sizeNo, added);
     // 点色码会顺带把商品升级为「监控中」（后端 add_watch 自动做）。
-    // 必须重新拉详情并重绘，否则按钮还停在「加入监控」——
-    // 用户看到的状态和数据库不一致，只能靠手动刷新页面才发现。
-    if(detail.code){
+    // 详情抽屉正开着同一商品时重拉并重绘，保证按钮/期望价格状态一致。
+    let subscribed;
+    const detailWasOpen = !!detail.code && detail.code === pc;
+    if(detailWasOpen){
       const fresh = await api('/api/catalog/'+detail.code);
       if(detail.code && fresh){
         detail.data = fresh;
+        subscribed = !!fresh.subscribed;
         renderDetail();                 // 重绘详情（按钮 + 矩阵都跟着更新）
       }
     }
-    monitorExpanded.forEach(c => { const el = $('m_'+c); if(el) renderMatrix(c, el); });
-    if($('watches') && $('tab-monitor').style.display !== 'none') loadWatches();
-    refreshBadges();
+    // 关注页卡片的「库存提醒」chips 就地更新（不整页重载 → 不闪）
+    const inMonitor = !!document.getElementById('alert_'+pc);
+    if(inMonitor && typeof refreshMonitorChips === 'function') refreshMonitorChips(pc);
+    // 把关注状态一起传下去：点标记会自动关注，商城卡片必须同步成「监控中」。
+    // 卡片已在关注列表里时跳过 loadMonitor 整页重载，避免闪烁。
+    syncWatchChange({code: pc, subscribed: subscribed, skipMonitorReload: inMonitor,
+                     skipDetail: detailWasOpen});
   }catch(e){ show('操作失败：'+esc(e.message), true); }
 }
 

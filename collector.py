@@ -9,7 +9,8 @@ from typing import Dict, List, Optional
 from db import DB
 from notifier import (KIND_META as _KIND_META, NotifyError,
                       batch_html, batch_summary, send)
-from uq_client import PAGE_SIZE_MAX, UQClient, UQError, normalize_item
+from uq_client import (PAGE_SIZE_MAX, UQClient, UQError, UQNetworkError,
+                       normalize_item)
 
 IMG_BASE = "https://www.uniqlo.cn"
 
@@ -524,8 +525,14 @@ class Collector:
             if kind == "PRICE_UP":
                 return "涨价只记录"
             if kind == "PRICE_DOWN":
-                # 降价但没推，几乎都是因为没设期望价
-                return "未设期望价（价格提醒关闭）"
+                # 降价但 notify=False 有两种可能：
+                #   1) 根本没设期望价（价格提醒关闭）
+                #   2) 设了期望价，但现价还没跌到（未达预期）
+                # 以前一律返回「未设期望价」，设了目标价却未达标的商品
+                # 会被误标成「价格提醒关闭」，看变更日志完全对不上。
+                if not self._has_target(pc):
+                    return "未设期望价（价格提醒关闭）"
+                return "未达期望价"
             return "未达期望价"
         if kind in ("PRICE_DOWN", "TARGET_HIT"):
             if not self._has_target(pc):
@@ -684,6 +691,14 @@ class Collector:
         pc = p.get("product_code") or code
         try:
             snap = self.client.snapshot(pc)
+        except UQNetworkError as e:
+            # 网络层故障（断网/DNS 失败/超时）与商品本身无关：
+            # 绝不能累计失败次数，否则断网一段时间就会把所有关注商品
+            # 误判成「已下架」并停止采集。只记日志，下轮自然重试。
+            msg = "%s 网络异常，跳过本轮（不判定下架）: %s" % (code, e)
+            self.db.add_log(0, msg)
+            return {"ok": False, "message": msg, "network_error": True,
+                    "gone": False}
         except UQError as e:
             # 详情接口对已下架商品会持续报错（PD_PRODUCT_03/无 SKU）。
             # 连续失败达到阈值才判下架，避免偶发网络抖动误杀。

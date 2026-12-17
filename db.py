@@ -22,6 +22,69 @@ def _decode_cursor(cursor: str) -> Optional[list]:
     except Exception:
         return None
 
+# ---------- 修订号触发器 ----------
+# 单独放在常量里，由 _init() 在「补列迁移之后」显式 DROP + 重建：
+# CREATE TRIGGER IF NOT EXISTS 不会覆盖已有定义，老库里的触发器会继续
+# 写已废弃的列，导致版本号永远不动。
+_TRIGGERS = """
+-- 商品插入/删除：属于「数据」变化（扫描新增商品）。商城列表本身有分页，
+-- 新商品会在下次加载时出现，不必打断用户当前视图。
+CREATE TRIGGER trg_products_ins AFTER INSERT ON products
+BEGIN
+  UPDATE revision SET data_rev = data_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+
+-- 用户操作字段（关注/暂停/期望价/下架标记/达标标记）：user 计数器
+CREATE TRIGGER trg_products_upd AFTER UPDATE OF
+  track_level, enabled, target_price, gone_ts, target_hit, starred ON products
+WHEN OLD.track_level IS NOT NEW.track_level
+  OR OLD.enabled IS NOT NEW.enabled
+  OR OLD.target_price IS NOT NEW.target_price
+  OR OLD.gone_ts IS NOT NEW.gone_ts
+  OR OLD.target_hit IS NOT NEW.target_hit
+  OR OLD.starred IS NOT NEW.starred
+BEGIN
+  UPDATE revision SET user_rev = user_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+
+-- 价格字段：data 计数器（后台采集/扫描产生，只需刷新可见数字）
+CREATE TRIGGER trg_products_price AFTER UPDATE OF
+  cur_price, origin_price, hist_low_price ON products
+WHEN OLD.cur_price IS NOT NEW.cur_price
+  OR OLD.origin_price IS NOT NEW.origin_price
+  OR OLD.hist_low_price IS NOT NEW.hist_low_price
+BEGIN
+  UPDATE revision SET data_rev = data_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+
+CREATE TRIGGER trg_products_del AFTER DELETE ON products
+BEGIN
+  UPDATE revision SET data_rev = data_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+
+-- 色码标记：增/删/改（enabled、阈值）都会影响矩阵红框与提醒汇总 → user
+CREATE TRIGGER trg_watches_ins AFTER INSERT ON watches
+BEGIN
+  UPDATE revision SET user_rev = user_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+CREATE TRIGGER trg_watches_upd AFTER UPDATE ON watches
+BEGIN
+  UPDATE revision SET user_rev = user_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+CREATE TRIGGER trg_watches_del AFTER DELETE ON watches
+BEGIN
+  UPDATE revision SET user_rev = user_rev + 1,
+                      ts = CAST(strftime('%s','now') AS INTEGER) WHERE id = 1;
+END;
+"""
+
+
 SCHEMA = """
 -- 商品身份 = productCode（官网入口）。同一 6 位货号可能对应多个 productCode，
 -- 每个入口是独立商品（独立卡片/独立价格/独立库存），item_no 只作展示编号。
@@ -38,6 +101,7 @@ CREATE TABLE IF NOT EXISTS products (
   target_price  REAL,
   hist_low_price REAL,
   target_hit    INTEGER DEFAULT 0,
+  starred       INTEGER DEFAULT 0,   -- 用户手动点亮星标（纯标记，不影响推送/采集）
   main_pic      TEXT,
   color_pics    TEXT,
   enabled       INTEGER DEFAULT 1,
@@ -102,6 +166,23 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT
 );
+-- 全局修订号：任何会影响界面显示的写操作都会让它 +1（由下面的触发器维护）。
+-- 前端轮询这个值，变了才去重新拉数据，避免多设备/多标签页之间状态不同步
+-- （表现为「另一台设备改了，这台要手动刷新才看到」）。
+--
+-- 分成两个计数器，因为两类变化需要的刷新范围完全不同：
+--   user：用户操作（关注/暂停/期望价/色码标记/隐藏）。必须整体对齐，
+--         否则会看到「另一台设备取消了关注，这台还显示监控中」。
+--   data：后台采集/扫描带来的数据变化（价格、库存、下架）。只需刷新
+--         可见卡片的数字，不必重载列表，更不该重绘关注页。
+-- 混成一个计数器的话，商品库扫描期间每件商品变价都会让关注页每 20 秒
+-- 重绘一次，纯属噪音。
+CREATE TABLE IF NOT EXISTS revision (
+  id       INTEGER PRIMARY KEY CHECK(id=1),
+  user_rev INTEGER NOT NULL DEFAULT 0,
+  data_rev INTEGER NOT NULL DEFAULT 0,
+  ts       INTEGER
+);
 CREATE TABLE IF NOT EXISTS collect_logs (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   ts      INTEGER,
@@ -138,6 +219,15 @@ CREATE TABLE IF NOT EXISTS catalog_sweeps (
   ok            INTEGER,
   message       TEXT
 );
+
+-- ---------- 修订号触发器 ----------
+-- 只在这些「会影响界面显示」的字段真的变化时 +1。
+-- 用 WHEN OLD.x IS NOT NEW.x 精确判断：IS 能正确处理 NULL，
+-- 避免扫描期间每件商品都无条件写一次 UPDATE 就把版本号刷爆
+-- （那会让前端每 20 秒重载一次关注页，纯属噪音）。
+-- revision 表的初始行在 _init() 里补列之后插入（老库没有 user_rev 列，
+-- 写在这里会在迁移前就报 "no column named user_rev"）。
+
 CREATE TABLE IF NOT EXISTS promo_windows (
   code       TEXT NOT NULL,
   begin_ts   INTEGER NOT NULL,
@@ -242,6 +332,7 @@ class DB:
                 ("products", "target_price", "REAL"),
                 ("products", "hist_low_price", "REAL"),
                 ("products", "target_hit", "INTEGER DEFAULT 0"),
+                ("products", "starred", "INTEGER DEFAULT 0"),
                 ("products", "main_pic", "TEXT"),
                 ("products", "color_pics", "TEXT"),
                 # 商城化（2026-09-21）：products 从「监控清单」升级为「商品库」
@@ -286,6 +377,25 @@ class DB:
                 if col not in cols:
                     self.conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, ddl))
             self._migrate_to_product_code()
+            # revision 表从「单一 v」改成 user_rev/data_rev 两列（2026-12-16）。
+            # CREATE TABLE IF NOT EXISTS 不会改已存在的表，这里显式补列。
+            rev_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(revision)")}
+            if "user_rev" not in rev_cols:
+                self.conn.execute(
+                    "ALTER TABLE revision ADD COLUMN user_rev INTEGER NOT NULL DEFAULT 0")
+            if "data_rev" not in rev_cols:
+                self.conn.execute(
+                    "ALTER TABLE revision ADD COLUMN data_rev INTEGER NOT NULL DEFAULT 0")
+            # 补列之后才能保证这两列都存在，现在插入初始行
+            self.conn.execute(
+                "INSERT OR IGNORE INTO revision(id, user_rev, data_rev, ts) VALUES(1, 0, 0, NULL)")
+            # 触发器同理：CREATE TRIGGER IF NOT EXISTS 不会覆盖旧定义，
+            # 老库里的触发器还在写已废弃的 v 列，必须显式删掉重建。
+            for name in ("trg_products_ins", "trg_products_upd", "trg_products_price",
+                         "trg_products_del", "trg_watches_ins", "trg_watches_upd",
+                         "trg_watches_del"):
+                self.conn.execute("DROP TRIGGER IF EXISTS %s" % name)
+            self.conn.executescript(_TRIGGERS)
             # 迁移只需成功一次；已完成的库写标记，避免每次启动重跑。
             # 注意这里不能用 set_setting（会重入 _mutex 死锁），直接写 settings。
             if not self.conn.execute(
@@ -550,6 +660,13 @@ class DB:
                               (target_price, hit, code))
             self.conn.commit()
         return True
+
+    def set_starred(self, code: str, starred: int):
+        """点亮/取消星标（纯标记，不影响采集或推送）。"""
+        with self._mutex:
+            self.conn.execute("UPDATE products SET starred=? WHERE code=?",
+                              (1 if starred else 0, code))
+            self.conn.commit()
 
     def set_target_hit(self, code: str, hit: int):
         """记录预期价达标状态（达标推送过 = 1，价格回升后复位 = 0）。"""
@@ -1175,8 +1292,17 @@ class DB:
         return rows
 
     def set_track_level(self, code: str, level: str):
+        """设置关注级别。升级为关注时顺带取消隐藏（enabled=1）：
+        被「从商城移除」的商品如果按货号重新添加关注，不该还留在隐藏状态
+        （否则商城看不到、定时采集也会跳过它）。"""
         with self._mutex:
-            self.conn.execute("UPDATE products SET track_level=? WHERE code=?", (level, code))
+            if level == "full":
+                self.conn.execute(
+                    "UPDATE products SET track_level=?, enabled=1 WHERE code=?",
+                    (level, code))
+            else:
+                self.conn.execute(
+                    "UPDATE products SET track_level=? WHERE code=?", (level, code))
             self.conn.commit()
 
     def set_product_code(self, code: str, product_code: str):
@@ -1254,6 +1380,25 @@ class DB:
         out.sort(key=lambda x: (x["cur_price"] is None, x["cur_price"] or 0, x["code"]))
         return out
 
+    def find_codes_by_item_no(self, item_no: str) -> List[str]:
+        """按 6 位货号找本地商品 code（标题货号 / style_text / SKU sub_code 任一命中）。
+
+        官网同一款会把部分颜色拆成独立货号（如主货号 486175 的卡里
+        含 478277 的颜色），只按 item_no 列查会漏。
+        """
+        item_no = (item_no or "").strip()
+        if not item_no:
+            return []
+        with self._mutex:
+            rows = self.conn.execute(
+                """SELECT code FROM products
+                   WHERE item_no=? OR style_text LIKE ? OR code=?
+                      OR EXISTS(SELECT 1 FROM skus s WHERE s.product_code=products.code
+                                AND s.sub_code=?)
+                   ORDER BY code""",
+                (item_no, "%" + item_no + "/%", item_no, item_no)).fetchall()
+        return [r["code"] for r in rows]
+
     def siblings_of_item_no(self, item_no: str, exclude: str = "") -> List[str]:
         if not item_no:
             return []
@@ -1283,6 +1428,28 @@ class DB:
         return {"total": total, "full": full, "fresh_24h": fresh, "price_points": points,
                 "categories": cats, "last_sweep_ts": last["ts"] if last else None,
                 "monitoring": monitoring}
+
+    def state_version(self) -> dict:
+        """界面状态版本号：分成「用户操作」和「数据变化」两个计数器。
+
+        值来自 revision 表（由数据库触发器维护，见 SCHEMA），所以
+        关注/暂停/设期望价/改色码标记/隐藏商品 这些「不碰 updated_at」
+        的操作也能被前端感知到。
+
+        分成两个是因为刷新范围不同：
+          user_rev 变了 → 必须整体对齐（关注状态可能被别的设备改了）
+          data_rev 变了 → 只需刷新可见卡片的数字，不必重绘列表
+        """
+        with self._mutex:
+            r = self.conn.execute(
+                """SELECT
+                     (SELECT COALESCE(user_rev,0) FROM revision WHERE id=1) AS ur,
+                     (SELECT COALESCE(data_rev,0) FROM revision WHERE id=1) AS dr,
+                     (SELECT COALESCE(MAX(id),0) FROM events) AS ei,
+                     (SELECT COALESCE(MAX(id),0) FROM collect_logs) AS li
+                """).fetchone()
+        return {"user": "%s.%s" % (r["ur"] or 0, r["ei"] or 0),
+                "data": "%s.%s" % (r["dr"] or 0, r["li"] or 0)}
 
     def list_catalog(self, category: Optional[str] = None, q: Optional[str] = None,
                      sort: str = "overall", page: int = 1, page_size: int = 40,
@@ -1373,7 +1540,7 @@ class DB:
                           hist_low_price, style_text,
                           main_pic, gender, season, sizes,
                           identity, limited_end, track_level,
-                          rank_new, first_seen_ts, last_seen_ts, target_price,
+                          rank_new, first_seen_ts, last_seen_ts, target_price, starred,
                           CASE WHEN origin_price>0 AND cur_price IS NOT NULL
                                THEN CAST(ROUND((origin_price-cur_price)/origin_price*100) AS INT)
                                END AS discount_pct,
@@ -1417,6 +1584,43 @@ class DB:
             next_cursor = _encode_cursor([last["__k%d" % i] for i in range(len(keys))])
         return {"items": items, "total": total, "page": page, "page_size": page_size,
                 "next_cursor": next_cursor}
+
+    def tiles_by_codes(self, codes: List[str]) -> List[dict]:
+        """按 code 批量取商城卡片需要的字段（局部刷新用）。
+
+        前端轮询发现数据变了，只对**当前屏幕上可见的**卡片调这个接口，
+        避免整页 loadShop 导致图片重新请求和滚动跳位。
+        """
+        codes = [c for c in (codes or []) if c][:200]
+        if not codes:
+            return []
+        marks = ",".join("?" * len(codes))
+        with self._mutex:
+            rows = self.conn.execute(
+                """SELECT code, product_code, item_no, name, origin_price, cur_price,
+                          hist_low_price, style_text, main_pic, gender, season, sizes,
+                          identity, rank_new, last_seen_ts, target_price, gone_ts,
+                          track_level, starred,
+                          CASE WHEN origin_price>0 AND cur_price IS NOT NULL
+                               THEN CAST(ROUND((origin_price-cur_price)/origin_price*100) AS INT)
+                               END AS discount_pct,
+                          (CASE WHEN COALESCE(track_level,'catalog')='full' THEN 1 ELSE 0 END
+                           OR EXISTS(SELECT 1 FROM watches w WHERE w.product_code=products.code
+                                     AND w.enabled=1)) AS subscribed
+                   FROM products WHERE code IN (%s)""" % marks, codes).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            for c in ("sizes", "identity"):
+                try:
+                    d[c] = json.loads(d.get(c) or "[]")
+                except Exception:
+                    d[c] = []
+            d["is_new"] = d.get("rank_new") is not None
+            d["item_nos"] = _item_nos_of(d.get("item_no"), d.get("style_text"))
+            d.pop("style_text", None)
+            out.append(d)
+        return out
 
     def price_changes_since(self, since_ts: int, limit: int = 120,
                             direction: Optional[str] = None,

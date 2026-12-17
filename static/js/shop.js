@@ -376,10 +376,71 @@ function syncTileSubscribed(code, subscribed){
   }
 }
 
+/* ---------- 卡片局部更新（不重载列表） ----------
+   整页 loadShop 会让所有图片重新请求、滚动位置跳位，所以「数据变了」
+   这类同步必须走局部更新：只改数字和按钮，不动 <img>。 */
+
+/* 用一批最新数据刷新单张卡片的可见状态 */
+function patchTile(tile, it){
+  if(!tile || !it) return;
+  // 关注状态（按钮 + 「已关注」标签）
+  syncTileSubscribed(it.code, !!it.subscribed);
+  // 价格
+  const pr = tile.querySelector('.pr');
+  if(pr){
+    const disc = it.discount_pct > 0 ? '<span class="d">-'+it.discount_pct+'%</span>' : '';
+    const origin = (it.origin_price && it.origin_price > it.cur_price)
+      ? '<span class="o">¥'+it.origin_price+'</span>' : '';
+    pr.innerHTML = '<span class="p">¥'+(it.cur_price??'-')+'</span>'+origin+disc;
+  }
+  // 标签（新品/活动）可能变化，但保留货号那一项
+  const tags = tile.querySelector('.tags');
+  if(tags){
+    const codeEl = tags.querySelector('.card-code');
+    const codeHtml = codeEl ? codeEl.outerHTML : '';
+    tags.innerHTML = tagsHtml(it) + codeHtml;
+  }
+}
+
+/* 按 code 列表更新指定卡片 */
+async function updateTiles(codes){
+  const list = (codes || []).filter(Boolean);
+  if(!list.length || !tabVisible('shop')) return;
+  try{
+    const d = await api('/api/tiles?codes=' + encodeURIComponent(list.join(',')));
+    (d.items || []).forEach(it => {
+      patchTile(document.querySelector('.tile[data-code="'+it.code+'"]'), it);
+    });
+  }catch(e){ /* 局部刷新失败不影响主流程 */ }
+}
+
+/* 更新当前屏幕上可见的卡片（轮询发现数据变化时调用）。
+   用 IntersectionObserver 之外的简单判断：卡片在视口内或附近才算可见，
+   避免一页 40 张卡全部请求。 */
+async function updateVisibleTiles(){
+  if(!tabVisible('shop')) return;
+  const vh = window.innerHeight || 800;
+  const codes = [];
+  document.querySelectorAll('.tile[data-code]').forEach(t => {
+    const r = t.getBoundingClientRect();
+    if(r.bottom > -200 && r.top < vh + 400) codes.push(t.dataset.code);
+  });
+  await updateTiles(codes);
+}
+
 /* ---------- 顶栏动作 ---------- */
 function doSearch(){
   const q = $('searchInput').value.trim();
   shop.q = q;
+  if(!tabVisible('shop')){
+    // 在关注/变价等页签里搜索：必须切回商城才能看到结果。
+    // 先把 URL 改好（去掉 hash、带上新的 q），再用 replace 切页签，
+    // 避免在历史记录里多压一条「中间态」。
+    const qs = shopStateToQuery();
+    history.pushState(null, '', location.pathname + (qs ? '?' + qs : ''));
+    switchTab('shop', true);      // switchTab 内部会 loadShop(true)
+    return;
+  }
   // 搜索用 push：用户按后退能回到上一个搜索词，符合直觉
   syncShopUrl(false);
   loadShop(true);
@@ -407,7 +468,8 @@ function hideCard(code, btn){
         if(chip) chip.textContent = shop.total + ' 件';
         show('已从商城移除'+(r && r.name ? '：'+esc(r.name) : '')+
              '（可在「已隐藏」标签页恢复）');
-        if(typeof refreshHiddenBadge === 'function') refreshHiddenBadge();
+        // 隐藏后分类件数、已隐藏角标都要更新（不重载商城，卡片已就地移除）
+        syncHiddenChange({reloadShop: false});
       })
       .catch(e=>{
         show('移除失败：'+esc(e.message), true);
@@ -453,7 +515,8 @@ async function quickSubscribe(code, btn){
     // 同步标签行里的「已关注」（按钮变了但标签没变会自相矛盾）
     syncTileSubscribed(code, nextOn);
   }
-  refreshBadges();
+  // 角标、关注页、设置页统计统一走同步中心
+  syncSubscribeChange(code, nextOn);
 }
 
 /* 关注数角标 = 正在监控的商品数（不是提醒规则条数） */

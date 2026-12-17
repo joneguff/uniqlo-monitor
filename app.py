@@ -6,6 +6,8 @@
 import json
 import os
 import re
+import socket
+import subprocess
 import threading
 import time
 from typing import List, Optional
@@ -161,6 +163,10 @@ def api_add_product(body: AddProductIn):
 
     同一货号在官网可能是多个入口（不同 productCode，各管一批颜色）：
     不传 product_code 时全部入口一起添加；传了则只加那一个入口。
+
+    货号既可能是卡片标题货号（如 486175），也可能是某几个颜色自己的货号
+    （如 478277，写在 styleText 的 `货号/色号名` 前缀里）。两种都要认，
+    否则按颜色货号添加会直接「未找到」。
     """
     item_no = body.code.strip()
     if not item_no:
@@ -169,28 +175,53 @@ def api_add_product(body: AddProductIn):
 
     # 用搜索接口拿到该货号的全部入口（列表接口只给其中一个）
     try:
-        items = [i for i in client.search(item_no, page_size=20)
-                 if str(i.get("code")) == item_no]
+        items = client.search_by_item_no(item_no)
     except UQError as e:
         raise HTTPException(502, str(e))
-    if not items:
-        raise HTTPException(404, "未找到商品编号 %s（可能已下架）" % item_no)
     if want:
         items = [i for i in items if (i.get("productCode") or "") == want]
         if not items:
             raise HTTPException(404, "该货号下没有入口 %s" % want)
+
+    if not items:
+        # 官网搜索没返回时兜底查本地商品库（可能只是搜索接口不再收录，
+        # 商品本身还在库/有 SKU）。找到就直接按本地记录升级关注。
+        local = [c for c in db.find_codes_by_item_no(item_no)
+                 if not want or c == want]
+        if not local:
+            raise HTTPException(404, "未找到商品编号 %s（可能已下架）" % item_no)
+        upgraded, skipped = [], []
+        for pc in local:
+            p = db.get_product(pc)
+            if not p:
+                continue
+            if p.get("track_level") == "full":
+                skipped.append(pc)
+                continue
+            db.set_track_level(pc, "full")
+            r = collector.collect_product(pc)
+            upgraded.append({"code": pc, "item_no": item_no,
+                             "name": p.get("name"),
+                             "cur_price": p.get("cur_price"),
+                             "ok": bool(r.get("ok")), "skus": r.get("skus", 0)})
+        if not upgraded:
+            raise HTTPException(409, "该货号的入口都已在监控列表中")
+        return {"ok": True, "item_no": item_no, "added": [],
+                "upgraded": upgraded, "skipped": skipped, "kids": [],
+                "product": db.get_product(upgraded[0]["code"])}
+
     # 童装过滤：直接传官方原始条目（含 gender4zhCN / sex4zhCN / cateSequence），
     # 让 is_kids_item 能同时看性别与分类码，避免只查一个字段漏过滤。
     if all(is_kids_item(i) for i in items):
         raise HTTPException(400, "已按设置停止收录童装/婴幼儿商品")
 
-    added, skipped, upgraded = [], [], []
+    added, skipped, upgraded, kids = [], [], [], []
     for item in items:
         pc = item.get("productCode")
         if not pc:
             continue
         if is_kids_item(item):
-            skipped.append(pc)
+            kids.append(pc)
             continue
         existed = db.get_product(pc)
         if existed:
@@ -217,9 +248,12 @@ def api_add_product(body: AddProductIn):
                       "cur_price": item.get("minPrice"),
                       "ok": bool(r.get("ok")), "skus": r.get("skus", 0)})
     if not added and not upgraded:
+        if kids and not skipped:
+            raise HTTPException(400, "已按设置停止收录童装/婴幼儿商品")
         raise HTTPException(409, "该货号的入口都已在监控列表中")
     return {"ok": True, "item_no": item_no,
             "added": added, "upgraded": upgraded, "skipped": skipped,
+            "kids": kids,
             "product": db.get_product((added or upgraded)[0]["code"])}
 
 
@@ -232,14 +266,13 @@ def api_catalog_variants(code: str):
     """
     p = db.get_product(code)
     if not p and code.isdigit():
-        local = [db.get_product(c) for c in db.siblings_of_item_no(code)]
+        local = [db.get_product(c) for c in db.find_codes_by_item_no(code)]
         local = [x for x in local if x]
         if local:
             p = local[0]
         else:
             try:
-                items = [i for i in client.search(code, page_size=20)
-                         if str(i.get("code")) == code]
+                items = client.search_by_item_no(code)
             except UQError as e:
                 raise HTTPException(502, str(e))
             return {"item_no": code, "local": False,
@@ -302,6 +335,20 @@ def api_catalog_hidden(limit: int = 500):
     """已隐藏商品列表（从商城移除的卡片），供「已隐藏」标签页管理恢复。"""
     items = db.list_hidden(limit=limit)
     return {"items": items, "total": len(items)}
+
+
+class StarIn(BaseModel):
+    starred: int = 1
+
+
+@app.post("/api/products/{code}/star")
+def api_set_star(code: str, body: StarIn):
+    """点亮/取消星标（纯标记，不影响采集或推送）。"""
+    p = db.get_product(code)
+    if not p:
+        raise HTTPException(404, "商品不存在")
+    db.set_starred(code, body.starred)
+    return {"ok": True, "code": code, "starred": 1 if body.starred else 0}
 
 
 @app.post("/api/products/{code}/toggle")
@@ -648,6 +695,52 @@ def api_catalog(q: str = "", category: str = "", sort: str = "overall",
                     "doptimal": bool(only_doptimal),
                     "min_discount": int(min_discount or 0)}
     return r
+
+
+@app.get("/api/tiles")
+def api_tiles(codes: str = ""):
+    """批量取商城卡片状态（局部刷新用）。
+
+    前端轮询发现数据变了，只对屏幕上可见的卡片调这里，拿到最新的
+    价格/关注状态后就地更新，不重载整个列表（避免图片重新请求、
+    滚动位置跳动）。
+    """
+    want = [c.strip() for c in (codes or "").split(",") if c.strip()]
+    return {"items": db.tiles_by_codes(want)}
+
+
+@app.get("/api/net")
+def api_net():
+    """当前可用的访问地址。
+
+    IP 会随网络切换（DHCP）变化，前端可据此提示用户
+    「用哪个地址访问」。每次实时探测，不做缓存。
+    """
+    port = int(os.environ.get("UQ_PORT", "8811"))
+    return {"port": port,
+            "ips": _lan_ips(),
+            "urls": ["http://%s:%d" % (ip, port) for ip in _lan_ips()]}
+
+
+@app.get("/api/state")
+def api_state():
+    """界面状态版本号（前端轮询用）。
+
+    只返回两个短字符串，变了前端才去重新拉数据。这样多设备/多标签页
+    同时开着时，任何一边的操作都能在 20 秒内同步到其他界面，
+    不需要用户手动刷新。
+
+    分 user / data 两类：前者是用户操作（必须整体对齐），后者是后台
+    采集带来的数据变化（只需刷新可见卡片的数字，不必重绘列表）。
+    """
+    v = db.state_version()
+    # 扫描状态也放进轮询：扫描开始/结束不会改变数据库修订号（只有扫描结果
+    # 写库时才变），必须单独告诉前端，否则「更新商品库」按钮在别的标签页
+    # 或别的设备上会一直显示可点，和设置页的「正在扫描…」不同步。
+    v["sweep"] = {"running": bool(_sweep_state.get("running")),
+                  "started_ts": _sweep_state.get("started_ts") or 0}
+    v["ts"] = int(time.time())
+    return v
 
 
 @app.get("/api/catalog/stats")
@@ -1142,13 +1235,51 @@ def _startup_sweep():
 
 
 def main():
-    host = os.environ.get("UQ_HOST", "127.0.0.1")   # 容器部署设为 0.0.0.0
+    host = os.environ.get("UQ_HOST", "127.0.0.1")   # 局域网访问设为 0.0.0.0
     port = int(os.environ.get("UQ_PORT", "8811"))
     threading.Thread(target=_scheduler, daemon=True).start()
     threading.Thread(target=_startup_sweep, daemon=True).start()
-    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    print("优衣库商城/监控已启动: http://%s:%d（监听 %s）" % (shown, port, host))
+    print("优衣库商城/监控已启动（监听 %s:%d）" % (host, port))
+    if host in ("0.0.0.0", "::"):
+        # 监听所有网卡时，把本机局域网地址也打出来，省得用户自己 ip addr 找
+        print("  本机:   http://127.0.0.1:%d" % port)
+        for ip in _lan_ips():
+            print("  局域网: http://%s:%d" % (ip, port))
+    else:
+        print("  访问:   http://%s:%d" % (host, port))
     uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+def _lan_ips():
+    """本机可用的局域网 IPv4 地址（不含回环），用于提示访问地址。
+
+    换网络后 IP 会变（DHCP），所以这里每次调用都重新探测，
+    不能缓存。hostname -I 在精简系统上可能不存在，用 ip 命令兜底。
+    """
+    ips = []
+    # 方法 1：UDP connect 让内核选出口网卡（不真正发包）
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                ips.append(ip)
+        finally:
+            s.close()
+    except OSError:
+        pass
+    # 方法 2：解析 ip addr（hostname -I 不保证存在）
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show"],
+                             capture_output=True, text=True, timeout=3).stdout
+        for m in re.finditer(r"inet (\d+\.\d+\.\d+\.\d+)", out):
+            ip = m.group(1)
+            if not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except Exception:                                 # noqa: BLE001
+        pass
+    return ips
 
 
 if __name__ == "__main__":

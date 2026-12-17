@@ -234,6 +234,7 @@ function switchTab(t, replace){
   if(t==='events' && typeof loadEvents==='function') loadEvents();
   if(t==='hidden' && typeof loadHidden==='function') loadHidden();
   if(t==='settings' && typeof loadSettings==='function') loadSettings();
+  if(t==='settings' && typeof loadNetInfo==='function') loadNetInfo();
   if(t==='shop' && typeof loadShop==='function') loadShop(true);
   window.scrollTo({top:0});
 }
